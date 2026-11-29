@@ -81,7 +81,7 @@ def test_app_reports_empty_derived_directory(tmp_path, monkeypatch):
 
 def test_app_lists_datasets_and_variables(project):
     app = run_app()
-    product, variable = app.sidebar.selectbox
+    product, variable = app.sidebar.selectbox[:2]
     assert [Path(option).name for option in product.options] == ["dem", "s2_l2a_monthly"]
     assert product.value.name == "dem"
     assert variable.options == ["elevation"]
@@ -100,7 +100,8 @@ def test_app_renders_temporal_product_with_counts_and_classes(project):
         "NDVI", "n_images", "n_valid", "scl_soil", "scl_vegetation", "scl_water",
     ]
     assert variable.value == "NDVI"
-    assert [s.value for s in app.subheader] == ["NDVI", "NDVI by SCL class"]
+    assert [s.value for s in app.subheader] == ["NDVI", "NDVI by class"]
+    assert app.radio[0].options == ["SCL classes", "K-means clusters"]
     assert "Source images selected for 2024-01-01: 4." in [i.value for i in app.info]
     assert not app.warning
     assert not app.error
