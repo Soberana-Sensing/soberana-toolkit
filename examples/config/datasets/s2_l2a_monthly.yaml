@@ -1,0 +1,65 @@
+# Monthly Sentinel-2 L2A index composites on the utm28_30m grid.
+# Paths are relative to the project root (here: examples/).
+name: s2_l2a_monthly
+grid: utm28_30m
+
+source:
+  collection: SENTINEL2_L2A
+  backend_url: openeo.dataspace.copernicus.eu
+  provider: Copernicus Data Space Ecosystem
+  citation: Contains modified Copernicus Sentinel data.
+  time_start: 2024-01-01
+  time_end: 2024-12-31          # inclusive
+  native_resolution: 10         # metres; used by the verifier's resolution policy
+  max_cloud_cover: 15           # scene-level, percent
+  scale: 0.0001                 # digital numbers -> reflectance
+  roles:                        # formula name -> collection band
+    blue: B02
+    green: B03
+    red: B04
+    nir: B08
+    swir1: B11
+
+aoi:
+  geojson: data/aoi/example.geojson
+
+processing:
+  mask:
+    scl:
+      dilation:                 # passed to CDSE to_scl_dilation_mask
+        kernel1_size: 17
+        kernel2_size: 77
+  spatial:
+    clip_to_aoi: true
+    resample:
+      method: bilinear          # spectral bands and indices
+      scl_method: near          # SCL class layers and n_images
+  temporal:
+    aggregate:
+      period: month
+      reducer: median
+
+indices:
+  NDVI:
+    formula: safe_div(nir - red, nir + red)
+    description: Normalized difference vegetation index.
+  NDWI:
+    formula: safe_div(green - nir, green + nir)
+    description: Normalized difference water index (McFeeters).
+  BSI:
+    formula: safe_div((swir1 + red) - (nir + blue), (swir1 + red) + (nir + blue))
+    description: Bare soil index.
+  SAVI:
+    formula: 1.5 * (nir - red) / (nir + red + 0.5)
+    description: Soil-adjusted vegetation index, L = 0.5.
+
+scl_classes:                    # output name -> SCL class code(s); monthly mean = fraction
+  scl_vegetation: 4
+  scl_soil: 5
+  scl_water: 6
+
+output:
+  dir: data/derived/s2_l2a_monthly
+  format: NetCDF
+  bands: [NDVI, NDWI, BSI, SAVI, scl_vegetation, scl_soil, scl_water]
+  # n_valid: false              # uncomment to drop the per-pixel valid-observation count

@@ -1,0 +1,6 @@
+# A named grid: the only place a CRS or pixel size is set.
+name: utm28_30m
+crs: EPSG:32628                     # EPSG:<code> or WKT
+resolution: 30                      # pixel size in CRS units (metres here)
+resolution_policy: native_or_grid   # effective size = max(grid, source native)
+align: upper-left                   # upper-left | upper-right | lower-left | lower-right

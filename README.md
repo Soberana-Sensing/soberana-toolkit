@@ -2,145 +2,207 @@
 
 Reusable tooling for Soberana Sensing Earth-observation work.
 
-This is a shared library that holds the pieces we expect to use more than once: openEO helpers for Sentinel-1 and Sentinel-2, datacube assembly and merging, analysis and
-index calculations, machine-learning utilities, and a thin serving layer for turning a produced
-cube into a small web application.
+This is a shared library for the pieces we use more than once: openEO pipelines for Sentinel
+data, alignment checks that keep every product on a named grid, and a small browser for
+inspecting what a pipeline produced. Code tied to one site, campaign, or paper stays in the
+project that needs it, and that project imports from here.
 
-The intended shape of a job is:
+A job generally looks like this:
 
-1. Read configuration describing area, period, collection and analysis.
-2. Build a process graph and run it on an openEO backend (or load local data).
-3. Merge the result into one datacube and apply the analysis.
-4. Write the cube out (NetCDF, Zarr, COG).
-5. Optionally serve it through a small web app for inspection and machine learning.
-
-Nothing here is specific to one site, one campaign or one paper. Project-specific code stays in
-the project that needs it and imports from this toolkit.
+1. Describe the area, period, collection, and analysis in YAML.
+2. Build an openEO process graph from it and run it on a backend.
+3. Write the result as one NetCDF per band, on a named grid, with provenance metadata.
+4. Verify the products sit on the grid they claim.
+5. Browse them locally.
 
 ## Status
 
-Early, as of 2026-11-27, but installable from a local checkout. The implemented pieces are the
-openEO Sentinel-2 pipeline, named-grid and NetCDF verification, and a local browser for derived
-NetCDF products. Cube assembly, analysis, ML, and API modules are not implemented yet; they are
-future layout, not package features. Code in `archive/` is earlier work kept on disk for reuse, is
-git-ignored, and is not part of the package.
+Early but installable (as of 2026-11-29, version 0.1.0).
 
-The package contains reusable code, not project data or configuration. Keep a project's
-`config/` and `data/` in that project, install this package into the project's environment, and
-run toolkit commands from the project root. Config and data paths are resolved relative to the
-current working directory unless a setting explicitly allows an override.
+| Piece | Module | State |
+|-------|--------|-------|
+| Named grids | `soberana_toolkit.grid` | implemented |
+| NetCDF alignment verifier | `soberana_toolkit.verify` | implemented, CLI |
+| Sentinel-2 L2A pipeline | `soberana_toolkit.openeo.s2_l2a_processing` | implemented, CLI |
+| Derived-product browser | `soberana_toolkit.serve` | implemented, Streamlit |
+| Sentinel-1, cube assembly, analysis, ML | `cube/`, `analysis/`, `ml/`, `io/` | planned; the directories are placeholders |
 
-## Layout
+`archive/` holds earlier work kept on disk for reuse. It is git-ignored and not part of the
+package.
 
-The toolkit repository contains reusable code and its tests:
+## Installation
 
-```
-src/soberana_toolkit/
-  grid.py                  load and validate named grids
-  verify.py                alignment gate for NetCDF products
-  openeo/                  openEO processing
-  serve/                   local browser for derived NetCDF products
-tests/                     tests
+Install the toolkit into the consuming project's environment:
+
+```sh
+python -m pip install -e /path/to/soberana-toolkit            # core
+python -m pip install -e "/path/to/soberana-toolkit[serve]"   # + the browser
 ```
 
-Each consuming project keeps its own inputs and outputs:
+Python 3.10 or later. Core dependencies are openEO, xarray, rioxarray, netCDF4, pyproj, NumPy,
+and PyYAML. The `serve` extra adds Streamlit and Plotly.
+
+## Project layout
+
+The toolkit holds code, not project data or configuration. Each consuming project keeps its own:
 
 ```
 config/
-  grids/                   named grids: CRS, pixel size, alignment policy
-  datasets/                dataset source, processing, and output configuration
+  grids/        named grids: CRS, pixel size, alignment policy
+  datasets/     dataset source, processing, and output configuration
 data/
-  raw/                     data as delivered or downloaded
-  interim/                 reshaped intermediates
-  derived/                 analysis outputs
-  aoi/                     area-of-interest GeoJSON, one per site
+  raw/          data as delivered or downloaded
+  interim/      reshaped intermediates
+  derived/      pipeline outputs, one directory per dataset
+  aoi/          area-of-interest GeoJSON, one per site
 ```
 
-`config/` must never hold credentials. Keep secrets in the environment or in a local,
-git-ignored file.
+Run toolkit commands from the project root: config, AOI, and output paths are resolved against
+the current working directory. Large data files are not tracked. `config/` never holds
+credentials; keep secrets in the environment or a local, git-ignored file.
+
+[`examples/`](examples/) is a minimal project with one grid, one Sentinel-2 dataset, and an
+AOI. Copy it as a starting point.
+
+## Configuration
+
+Every key is documented in **[docs/configuration.md](docs/configuration.md)**. In short:
+
+```yaml
+# config/grids/utm28_30m.yaml
+name: utm28_30m
+crs: EPSG:32628
+resolution: 30
+resolution_policy: native_or_grid
+align: upper-left
+```
+
+```yaml
+# config/datasets/s2_l2a_monthly.yaml (abridged)
+name: s2_l2a_monthly
+grid: utm28_30m
+source:
+  collection: SENTINEL2_L2A
+  time_start: 2024-01-01
+  time_end: 2024-12-31
+  native_resolution: 10
+  scale: 0.0001
+  roles: {red: B04, nir: B08}
+aoi: {geojson: data/aoi/site.geojson}
+processing:
+  mask: {scl: {dilation: {kernel1_size: 17, kernel2_size: 77}}}
+  temporal: {aggregate: {period: month, reducer: median}}
+indices:
+  NDVI: {formula: "safe_div(nir - red, nir + red)"}
+scl_classes: {scl_water: 6, scl_soil: 5, scl_vegetation: 4}
+output:
+  dir: data/derived/s2_l2a_monthly
+  bands: [NDVI, scl_water, scl_soil, scl_vegetation]
+```
 
 ## Grids and alignment
 
-Every product in a consuming project must sit on a named grid from its `config/grids/`. The grid
-is the only place a CRS or a pixel size is set; dataset configs name the grid and inherit the rest,
-so nothing can contradict it.
+Every product sits on a named grid from `config/grids/`. The grid is the only place a CRS or a
+pixel size is set. Dataset configs name the grid and inherit the rest, so nothing can contradict
+it.
 
-`resolution_policy: native_or_grid` means the effective pixel size is the larger of the grid
+`resolution_policy: native_or_grid` makes the effective pixel size the larger of the grid
 resolution and the source's native resolution. Data finer than the grid is coarsened onto it;
 data coarser than the grid keeps its native resolution. Pixel size never shrinks, so no product
 claims detail it does not have.
 
-Each dataset configuration in the consuming project's `config/datasets/` names its grid and
-output directory. Set `source.native_resolution` there so the verifier can check the grid's
-resolution policy. Run these commands from the consuming project root, with the toolkit installed
-in that project's environment:
+## Running the Sentinel-2 pipeline
 
 ```sh
-python -m soberana_toolkit.verify
+python -m soberana_toolkit.openeo.s2_l2a_processing config/datasets/s2_l2a_monthly.yaml
+python -m soberana_toolkit.openeo.s2_l2a_processing config/datasets/s2_l2a_monthly.yaml --check
+python -m soberana_toolkit.openeo.s2_l2a_processing config/datasets/s2_l2a_monthly.yaml --run
+```
+
+| Invocation | Effect |
+|------------|--------|
+| no flag | Build the graph and write `process_graph.json` and `run_metadata.json` to `output.dir`. |
+| `--check` | Also list any processes in the graph that the backend doesn't support. |
+| `--run` | Submit a batch job, wait for it, download the result, and split NetCDF into `<band>.nc`. |
+
+Every invocation connects to `source.backend_url` and authenticates through OIDC, including the
+dry build without flags.
+
+The processing order is: load the needed bands plus `SCL` → scale → dilated SCL cloud/shadow
+mask on the native grid → reproject to the grid → optional AOI clip → index formulas → temporal
+aggregation → optional gap fill → optional spatial window → save. [`FLOW.md`](FLOW.md) shows
+this as diagrams.
+
+Temporal composites write two count products by default:
+
+- `n_images.nc`: source observations selected for each period, before per-pixel masking.
+- `n_valid.nc`: unmasked observations that contributed at each pixel. Set
+  `output.n_valid: false` to leave it out.
+
+`run_metadata.json` records the grid name, path, and SHA-256, along with CRS, resolution,
+dates, AOI, bands, config path, generation time, and the job id after `--run`. Any output can
+be traced back to the definitions that produced it. The dataset YAML is the source of truth;
+there is no separate inventory to keep in sync.
+
+## Verifying products
+
+```sh
+python -m soberana_toolkit.verify                                              # every config/datasets/*.yaml
 python -m soberana_toolkit.verify --dataset-config config/datasets/<dataset>.yaml
 python -m soberana_toolkit.verify --grid <grid-name> path/to/product.nc
 ```
 
-Output is a list of findings plus a count. Errors exit nonzero; warnings do not unless `--strict`.
-The pipeline writes the grid name and a hash of the grid file into `run_metadata.json`, so an
-output can always be traced to the definition that produced it. The dataset YAML is the source
-of truth; there is no separate inventory to keep in sync.
+For each NetCDF, the verifier checks that:
 
-Temporal composites produce two count outputs by default: `n_images.nc` records the number of
-source observations selected for each period before per-pixel masking, and `n_valid.nc` records how
-many unmasked observations contributed at each pixel. Set `output.n_valid: false` to omit the
-per-pixel count; the monthly source-observation count remains available.
+- the CRS matches the grid,
+- pixels are square and match the size the grid policy expects,
+- nothing was upsampled below `source.native_resolution`,
+- the x and y axes are evenly spaced and monotonic,
+- the time axis is decoded, strictly increasing, and free of `NaT`.
 
-## Data and dates
+In dataset mode it checks every top-level `.nc` in `output.dir`, using
+`source.native_resolution` from the config.
 
-Consuming projects keep data under `data/`; large data files are not tracked. Any dataset config
-carries its acquisition window or epoch. A dataset with no date is a claim with no time.
-
-## Working rules
-
-Work lands one piece at a time: one small module, one entry point, one test. Large speculative
-builds are out of scope. See `AGENTS.md` for the working agreement.
-
-## Development
-
-The package is declared in `pyproject.toml` (setuptools, `src/` layout) and installed in editable
-mode into a local environment. Nothing is installed into the system Python.
-
-```sh
-python3.12 -m venv soberana-toolkit-venv
-./soberana-toolkit-venv/bin/python -m pip install -e ".[dev]"
-./soberana-toolkit-venv/bin/python -m pytest
-```
-
-Dependencies are declared in `pyproject.toml` only; there is no `requirements.txt`. A new
-dependency is added there, with a lower bound, at the moment the code that needs it is written.
+The output is one finding per line plus a count. Errors exit with status 1. Warnings, such as
+a static layer with no time axis or an output that doesn't exist yet, only fail with
+`--strict`. `--json findings.json` also writes the findings as JSON. The verifier only reports;
+it never modifies files.
 
 ## Browsing derived products
 
-Install the optional serving dependencies in the consuming project's environment and run the app
-from the consuming project root:
-
 ```sh
 python -m pip install -e "/path/to/soberana-toolkit[serve]"
-python -m streamlit run "/path/to/soberana-toolkit/src/soberana_toolkit/serve/app.py"
+python -m streamlit run /path/to/soberana-toolkit/src/soberana_toolkit/serve/app.py
 ```
 
-The browser groups `.nc` files under `data/derived/` by their parent dataset directory. Choose the
-dataset (for example, `s2_l2a_monthly`) as the product, then choose a raster variable. It provides
-a time selector for time-series rasters; static rasters need no time selection. For temporal
-products, it shows the selected month's source-observation count and a map of valid observations
-per pixel when sibling `n_images.nc` and `n_valid.nc` files exist. It also shows a variable
-histogram for the selected month and a monthly time series split by water, soil, and vegetation
-SCL fractions. Pixels contribute fractionally to each class instead of being assigned a hard class.
-The time series uses fraction-weighted medians to reduce sensitivity to isolated extreme values.
-Histograms show the 1st-to-99th-percentile range, with more extreme values retained in the outer
-bins so they do not stretch the entire plot. Dataset discovery reads NetCDF metadata, not raster
-arrays. The map and histogram read the selected month's slices; the time series streams the
-selected variable and its SCL fractions month by month, then caches its medians. Changing month
-reuses that time series and computes only the selected month's histogram. It reads existing
-products; it does not run processing.
+Run it from the consuming project root. The browser reads existing products under
+`data/derived/`; it never runs processing.
 
-## Contributing
+- **Product and variable.** NetCDF files are grouped by their parent directory (for example
+  `s2_l2a_monthly`). Pick a product, then a raster variable. Time-series rasters get a month
+  slider; static rasters need none.
+- **Map.** A heatmap of the selected slice, stretched to the 2nd–98th percentile, with the
+  variable's description and units when the file records them.
+- **Counts.** When sibling `n_images.nc` and `n_valid.nc` exist, you also get the month's
+  source-image count and a per-pixel map of valid observations.
+- **SCL-class comparison.** When `scl_water.nc`, `scl_soil.nc`, and `scl_vegetation.nc` exist,
+  you get a histogram for the month and a monthly time series per class. Pixels count toward
+  each class in proportion to their SCL fraction rather than being assigned one hard class.
+  Lines show fraction-weighted medians, which resist isolated extremes. Histograms span the
+  1st–99th percentile, and outliers are folded into the outer bins.
+- **Performance.** Discovery reads only NetCDF metadata. The map and histogram read one month's
+  slice. The time series streams one month at a time and is cached, so moving the slider only
+  recomputes the histogram.
 
-`main` is protected. Changes arrive through a pull request and are merged there. GitHub Actions
-runs the test suite on every push and pull request.
+## Development
+
+```sh
+python3.12 -m venv soberana-toolkit-venv
+./soberana-toolkit-venv/bin/python -m pip install -e ".[dev,serve]"
+./soberana-toolkit-venv/bin/python -m pytest
+```
+
+The tests run offline in about 20 seconds; openEO graphs are built against a stub connection.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the test layout, fixtures, and working rules.
+`main` is protected, so changes land through pull requests, and GitHub Actions runs the suite on
+every push and pull request.
