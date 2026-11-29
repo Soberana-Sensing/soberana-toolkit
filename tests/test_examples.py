@@ -1,0 +1,45 @@
+"""The example project under examples/ is documentation; keep it working."""
+
+from pathlib import Path
+
+import pytest
+import yaml
+from conftest import OfflineConnection
+
+from soberana_toolkit.grid import load_grid
+from soberana_toolkit.openeo.s2_l2a_processing import _requested_output_bands, build_cube
+from soberana_toolkit.verify import check_dataset_config, load_dataset_configs, main
+
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+
+
+@pytest.fixture
+def example_project(monkeypatch):
+    monkeypatch.chdir(EXAMPLES)
+    monkeypatch.delenv("SOBERANA_TOOLKIT_GRIDS", raising=False)
+    return EXAMPLES
+
+
+def test_example_grids_load(example_project):
+    for path in sorted((example_project / "config" / "grids").glob("*.yaml")):
+        grid = load_grid(path.stem)
+        assert grid.name == path.stem
+
+
+@pytest.mark.parametrize("config", load_dataset_configs(EXAMPLES / "config" / "datasets"),
+                         ids=lambda p: p.stem)
+def test_example_dataset_builds_offline(example_project, config):
+    cfg = yaml.safe_load(config.read_text())
+    cube = build_cube(cfg, OfflineConnection(), load_grid(cfg["grid"]))
+    assert cube.flat_graph()
+    assert _requested_output_bands(cfg)[-2:] == ["n_valid", "n_images"]
+
+
+def test_example_dataset_passes_verifier_before_any_run(example_project, capsys):
+    configs = load_dataset_configs()
+    assert configs
+    for config in configs:
+        findings = check_dataset_config(config)
+        assert [f.level for f in findings] == ["warning"]  # outputs not produced yet
+    assert main([]) == 0
+    assert "0 error(s)" in capsys.readouterr().out

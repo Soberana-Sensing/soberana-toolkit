@@ -1,3 +1,7 @@
+import json
+import subprocess
+import sys
+
 import numpy as np
 import pytest
 import rioxarray  # noqa: F401
@@ -5,7 +9,15 @@ import xarray as xr
 from affine import Affine
 
 from soberana_toolkit.grid import load_grid
-from soberana_toolkit.verify import check_dataset, check_dataset_config, main, verify_file
+from soberana_toolkit.verify import (
+    Finding,
+    check_dataset,
+    check_dataset_config,
+    load_dataset_configs,
+    main,
+    verify_file,
+    verify_path,
+)
 
 CRS = "EPSG:32628"
 
@@ -162,3 +174,260 @@ def test_cli_scans_dataset_configs_by_default(tmp_path, grid, monkeypatch, capsy
 
     assert main(["--dataset-config", str(config)]) == 0
     assert "no NetCDF files found" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- check_dataset details
+
+
+def regular_dataset(nx=4, ny=4, res=30.0, times=None, crs=CRS):
+    x = 500000 + res / 2 + np.arange(nx) * res
+    y = 1000000 - res / 2 - np.arange(ny) * res
+    da = xr.DataArray(np.ones((ny, nx)), dims=("y", "x"), coords={"y": y, "x": x}, name="v")
+    if times is not None:
+        da = da.expand_dims(t=times)
+    ds = da.to_dataset()
+    return ds.rio.write_crs(crs) if crs else ds
+
+
+def test_finding_renders_level_check_and_message():
+    finding = Finding("error", "crs", "bad.nc: wrong")
+    assert str(finding) == "ERROR   crs: bad.nc: wrong"
+
+
+def test_anisotropic_pixels_rejected(grid):
+    ds = regular_dataset().assign_coords(y=1000000 - 15 - np.arange(4) * 60.0)
+    messages = [f.message for f in levels(check_dataset(ds, grid, 10))]
+    assert any("anisotropic" in m for m in messages)
+
+
+def test_coarser_native_resolution_is_kept(grid):
+    ds = regular_dataset(res=100)
+    assert levels(check_dataset(ds, grid, native_resolution=100)) == []
+    findings = levels(check_dataset(ds, grid, native_resolution=10))
+    assert any(f.check == "pixel_size" for f in findings)
+
+
+def test_pixel_size_within_relative_tolerance_passes(grid):
+    ds = regular_dataset(res=30.00001)
+    assert levels(check_dataset(ds, grid, 10)) == []
+
+
+@pytest.mark.parametrize(
+    ("dataset", "message"),
+    [
+        (xr.Dataset({"v": (("a", "b"), np.ones((2, 2)))}), "no 1D x/y coordinates"),
+        (regular_dataset(nx=1), "at least 2 cells"),
+    ],
+)
+def test_unusable_spatial_axes_stop_further_checks(grid, dataset, message):
+    findings = check_dataset(dataset, grid, 10)
+    axes = [f for f in findings if f.check == "axes"]
+    assert len(axes) == 1 and message in axes[0].message
+    assert not any(f.check in {"pixel_size", "time"} for f in findings)
+
+
+def test_two_dimensional_coordinates_rejected(grid):
+    ds = xr.Dataset(
+        {"v": (("j", "i"), np.ones((2, 2)))},
+        coords={"x": (("j", "i"), np.ones((2, 2))), "y": (("j", "i"), np.ones((2, 2)))},
+    )
+    assert any("must be 1D" in f.message for f in check_dataset(ds, grid, 10))
+
+
+def test_non_monotonic_y_axis_rejected(grid):
+    ds = regular_dataset().assign_coords(y=[1000, 970, 1000, 970])
+    messages = [f.message for f in levels(check_dataset(ds, grid, 10))]
+    assert any("y coordinate not monotonic" in m for m in messages)
+
+
+def test_lon_lat_coordinates_are_recognised(write_grid):
+    geographic = load_grid(write_grid("wgs84", crs="EPSG:4326", resolution=0.5))
+    ds = xr.Dataset(
+        {"v": (("lat", "lon"), np.ones((3, 3)))},
+        coords={"lat": [1.0, 0.5, 0.0], "lon": [0.0, 0.5, 1.0]},
+    ).rio.write_crs("EPSG:4326")
+    assert levels(check_dataset(ds, geographic)) == []
+
+
+def test_static_layer_only_warns_about_time(grid):
+    findings = check_dataset(regular_dataset(), grid, 10)
+    assert levels(findings) == []
+    assert [f.check for f in levels(findings, "warning")] == ["time"]
+
+
+def test_single_time_step_warns(grid):
+    ds = regular_dataset(times=np.array(["2024-01-01"], dtype="datetime64[ns]"))
+    warnings = levels(check_dataset(ds, grid, 10), "warning")
+    assert any("single time step" in f.message for f in warnings)
+
+
+def test_undecoded_time_axis_rejected(grid):
+    ds = regular_dataset(times=np.array([0, 31]))
+    assert any("not datetime64" in f.message for f in levels(check_dataset(ds, grid, 10)))
+
+
+def test_duplicate_time_steps_rejected(grid):
+    ds = regular_dataset(times=np.array(["2024-01-01", "2024-01-01"], dtype="datetime64[ns]"))
+    assert any("duplicates" in f.message for f in levels(check_dataset(ds, grid, 10)))
+
+
+def test_nat_in_time_axis_rejected(grid):
+    ds = regular_dataset(times=np.array(["2024-01-01", "NaT"], dtype="datetime64[ns]"))
+    assert any("NaT" in f.message for f in levels(check_dataset(ds, grid, 10)))
+
+
+def test_time_coordinate_named_time_is_checked(grid):
+    ds = regular_dataset(times=np.array(["2024-02-01", "2024-01-01"], dtype="datetime64[ns]"))
+    ds = ds.rename({"t": "time"})
+    assert any(f.check == "time" for f in levels(check_dataset(ds, grid, 10)))
+
+
+def test_source_label_appears_in_messages(grid):
+    findings = check_dataset(regular_dataset(crs=None), grid, 10, source="mine.nc")
+    assert all(f.message.startswith("mine.nc:") for f in findings)
+
+
+# ---------------------------------------------------------------- verify_path
+
+
+def test_verify_path_accepts_a_single_file(grid, tmp_path):
+    path = write_cube(tmp_path / "one.nc", res=20)
+    findings = verify_path(path, grid, 10, "s2")
+    assert any(f.check == "pixel_size" for f in levels(findings))
+
+
+def test_verify_path_warns_when_output_is_not_produced_yet(grid, tmp_path):
+    findings = verify_path(tmp_path / "missing.nc", grid, 10, "s2")
+    assert [f.level for f in findings] == ["warning"]
+    assert "not present yet" in findings[0].message
+
+
+def test_verify_path_only_checks_top_level_netcdf(grid, tmp_path):
+    (tmp_path / "nested").mkdir()
+    write_cube(tmp_path / "nested" / "bad.nc", res=20)
+    write_cube(tmp_path / "good.nc")
+    (tmp_path / "notes.txt").write_text("ignored")
+    assert levels(verify_path(tmp_path, grid, 10, "s2")) == []
+
+
+# ---------------------------------------------------------------- dataset configs
+
+
+def test_load_dataset_configs_finds_yaml_and_yml(tmp_path):
+    (tmp_path / "b.yml").touch()
+    (tmp_path / "a.yaml").touch()
+    (tmp_path / "c.json").touch()
+    assert [p.name for p in load_dataset_configs(tmp_path)] == ["a.yaml", "b.yml"]
+
+
+@pytest.mark.parametrize(
+    ("config_text", "message"),
+    [
+        ("- a list\n", "expected a YAML mapping"),
+        ("name: x\ngrid: utm28_30m\nsource: 10\noutput: {dir: out}\n", "source.native_resolution"),
+        ("name: x\ngrid: utm28_30m\nsource: {native_resolution: 10}\noutput: out\n", "output.dir"),
+        (
+            "name: x\ngrid: utm28_30m\nsource: {native_resolution: ten}\noutput: {dir: out}\n",
+            "must be numeric",
+        ),
+        (
+            "name: x\ngrid: utm28_30m\nsource: {native_resolution: 0}\noutput: {dir: out}\n",
+            "must be positive",
+        ),
+    ],
+)
+def test_dataset_config_rejects_invalid_fields(tmp_path, grid, monkeypatch, config_text, message):
+    monkeypatch.chdir(tmp_path)
+    config = create_dataset_config(tmp_path, grid)
+    config.write_text(config_text)
+    findings = check_dataset_config(config)
+    assert len(findings) == 1
+    assert findings[0].check == "dataset_config"
+    assert message in findings[0].message
+
+
+def test_dataset_name_defaults_to_file_stem(tmp_path, grid, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    config = create_dataset_config(tmp_path, grid)
+    config.write_text("grid: utm28_30m\nsource: {native_resolution: 10}\noutput: {dir: nowhere}\n")
+    assert check_dataset_config(config)[0].message.startswith("s2:")
+
+
+def test_dataset_config_with_unknown_grid_raises(tmp_path, grid, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    config = create_dataset_config(tmp_path, grid)
+    config.write_text(
+        "name: x\ngrid: missing\nsource: {native_resolution: 10}\noutput: {dir: out}\n"
+    )
+    with pytest.raises(FileNotFoundError):
+        check_dataset_config(config)
+
+
+# ---------------------------------------------------------------- CLI
+
+
+def test_cli_checks_files_against_named_grid(tmp_path, grid, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    create_dataset_config(tmp_path, grid)
+    good = write_cube(tmp_path / "good.nc")
+    bad = write_cube(tmp_path / "bad.nc", res=20)
+
+    assert main(["--grid", "utm28_30m", str(good)]) == 0
+    assert "0 error(s)" in capsys.readouterr().out
+
+    assert main(["--grid", "utm28_30m", str(good), str(bad)]) == 1
+    out = capsys.readouterr().out
+    assert "pixel_size" in out and "bad.nc" in out
+
+
+def test_cli_strict_fails_on_warnings(tmp_path, grid, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    create_dataset_config(tmp_path, grid)
+    static = write_cube(tmp_path / "static.nc")
+
+    assert main(["--grid", "utm28_30m", str(static)]) == 0
+    assert main(["--strict", "--grid", "utm28_30m", str(static)]) == 1
+    assert "0 error(s), 1 warning(s)" in capsys.readouterr().out
+
+
+def test_cli_writes_json_findings(tmp_path, grid, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    create_dataset_config(tmp_path, grid)
+    bad = write_cube(tmp_path / "bad.nc", res=20)
+    report = tmp_path / "findings.json"
+
+    main(["--grid", "utm28_30m", "--json", str(report), str(bad)])
+
+    findings = json.loads(report.read_text())
+    assert {"level", "check", "message"} <= findings[0].keys()
+    assert any(f["check"] == "pixel_size" for f in findings)
+
+
+def test_cli_reports_when_no_dataset_configs_exist(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    assert main([]) == 0
+    assert "no dataset YAML files found" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["some.nc"], "--grid is required"),
+        (["--grid", "utm28_30m"], "--grid is only used"),
+        (["--dataset-config", "x.yaml", "some.nc"], "cannot be combined"),
+    ],
+)
+def test_cli_rejects_inconsistent_arguments(argv, message, capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(argv)
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+def test_module_runs_as_script(tmp_path):
+    result = subprocess.run(
+        [sys.executable, "-m", "soberana_toolkit.verify"],
+        cwd=tmp_path, capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0
+    assert "no dataset YAML files found" in result.stdout

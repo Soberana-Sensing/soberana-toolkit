@@ -10,10 +10,12 @@ from soberana_toolkit.serve.catalog import (
     find_valid_count_product,
     matching_count_slice,
     single_count_value,
+    spatial_coordinates,
     spatial_variables,
 )
 from soberana_toolkit.serve.statistics import (
     _histogram_edges,
+    _weighted_median,
     fractional_class_statistics,
 )
 
@@ -210,3 +212,199 @@ def test_histogram_bins_are_capped_before_allocation_for_outlier_heavy_values():
     assert edges.size <= 51
     assert edges[0] == 0
     assert edges[-1] == 1e9
+
+
+# ---------------------------------------------------------------- catalog edge cases
+
+
+def test_discover_products_on_missing_directory(tmp_path):
+    assert discover_products(tmp_path / "absent") == []
+    assert discover_datasets(tmp_path / "absent") == []
+
+
+def test_discover_dataset_variables_rejects_duplicates(tmp_path):
+    for filename in ("a.nc", "b.nc"):
+        xr.Dataset(
+            {"NDVI": (("y", "x"), np.ones((2, 2)))}, coords={"y": [2, 1], "x": [1, 2]}
+        ).to_netcdf(tmp_path / filename)
+    with pytest.raises(ValueError, match="'NDVI' appears in multiple files"):
+        discover_dataset_variables(tmp_path)
+
+
+def test_discover_dataset_variables_skips_non_spatial_variables(tmp_path):
+    xr.Dataset(
+        {"NDVI": (("y", "x"), np.ones((2, 2))), "count": (("n",), np.ones(3))},
+        coords={"y": [2, 1], "x": [1, 2]},
+    ).to_netcdf(tmp_path / "NDVI.nc")
+    assert list(discover_dataset_variables(tmp_path)) == ["NDVI"]
+
+
+def test_spatial_coordinates_recognise_lon_lat_and_reject_2d():
+    geographic = xr.DataArray(
+        np.ones((2, 2)), dims=("lat", "lon"), coords={"lat": [1, 0], "lon": [0, 1]}
+    )
+    assert spatial_coordinates(geographic) == ("lon", "lat")
+
+    curvilinear = xr.DataArray(
+        np.ones((2, 2)),
+        dims=("j", "i"),
+        coords={"x": (("j", "i"), np.ones((2, 2))), "y": (("j", "i"), np.ones((2, 2)))},
+    )
+    assert spatial_coordinates(curvilinear) is None
+
+
+def test_spatial_coordinates_require_coordinate_values():
+    assert spatial_coordinates(xr.DataArray(np.ones((2, 2)), dims=("y", "x"))) is None
+
+
+def test_matching_count_slice_edge_cases():
+    times = np.array(["2024-01-01", "2024-01-01"], dtype="datetime64[ns]")
+    duplicated = xr.Dataset(
+        {"n_valid": (("t", "y", "x"), np.ones((2, 1, 1)))},
+        coords={"t": times, "y": [1], "x": [1]},
+    )
+    with pytest.raises(ValueError, match="multiple valid-observation slices"):
+        matching_count_slice(duplicated, "n_valid", times[0])
+    with pytest.raises(ValueError, match="no 'n_images' data variable"):
+        matching_count_slice(duplicated, "n_images", times[0])
+
+    static = xr.Dataset({"n_valid": (("y", "x"), np.ones((1, 1)))}, coords={"y": [1], "x": [1]})
+    assert matching_count_slice(static, "n_valid", times[0]) is None
+
+
+def test_find_count_products_are_none_without_siblings(tmp_path):
+    product = tmp_path / "NDVI.nc"
+    product.touch()
+    assert find_valid_count_product(product) is None
+    assert find_scene_count_product(product) is None
+
+
+# ---------------------------------------------------------------- statistics edge cases
+
+
+def monthly(values, name="NDVI", times=("2024-01-01",)):
+    values = np.asarray(values, dtype=float)
+    return xr.DataArray(
+        values,
+        dims=("t", "y", "x"),
+        coords={
+            "t": np.array(times, dtype="datetime64[ns]"),
+            "y": np.arange(values.shape[1]),
+            "x": np.arange(values.shape[2]),
+        },
+        name=name,
+    )
+
+
+def test_statistics_require_time_and_class_rasters():
+    static = xr.DataArray(np.ones((1, 1)), dims=("y", "x"), coords={"y": [0], "x": [0]})
+    with pytest.raises(ValueError, match="require a temporal variable"):
+        fractional_class_statistics(static, {"scl_water": static})
+    with pytest.raises(ValueError, match="no SCL class-fraction rasters"):
+        fractional_class_statistics(monthly([[[1.0]]]), {})
+
+
+@pytest.mark.parametrize("index", [-1, 1])
+def test_statistics_reject_out_of_range_time_index(index):
+    values = monthly([[[1.0]]])
+    with pytest.raises(IndexError, match="out of range"):
+        fractional_class_statistics(values, {"scl_water": values * 0}, time_index=index)
+
+
+def test_statistics_ignore_unknown_class_names():
+    values = monthly([[[1.0]]])
+    stats = fractional_class_statistics(
+        values, {"scl_water": values * 0 + 1, "scl_cloud": values * 0 + 1}
+    )
+    assert list(stats["classes"]) == ["scl_water"]
+    assert stats["classes"]["scl_water"]["label"] == "Water"
+
+
+def test_statistics_handle_missing_month_in_class_raster():
+    values = monthly([[[1.0]], [[2.0]]], times=("2024-01-01", "2024-02-01"))
+    fractions = monthly([[[1.0]]], name="scl_water", times=("2024-01-01",))
+    stats = fractional_class_statistics(values, {"scl_water": fractions})
+    water = stats["classes"]["scl_water"]
+    assert water["medians"] == [1.0, None]
+    assert water["support"] == [1.0, 0.0]
+    assert water["histograms"][1] is None
+
+
+def test_static_class_raster_applies_to_every_month():
+    values = monthly([[[1.0, 3.0]], [[5.0, 7.0]]], times=("2024-01-01", "2024-02-01"))
+    fractions = xr.DataArray(
+        [[1.0, 1.0]], dims=("y", "x"), coords={"y": [0], "x": [0, 1]}, name="scl_soil"
+    )
+    stats = fractional_class_statistics(values, {"scl_soil": fractions})
+    assert stats["classes"]["scl_soil"]["medians"] == [2.0, 6.0]
+
+
+def test_statistics_skip_nan_values_and_fractions():
+    values = monthly([[[np.nan, 2.0, 4.0]]])
+    fractions = monthly([[[1.0, np.nan, 1.0]]], name="scl_water")
+    stats = fractional_class_statistics(values, {"scl_water": fractions})
+    assert stats["classes"]["scl_water"]["medians"] == [4.0]
+    assert stats["classes"]["scl_water"]["support"] == [1.0]
+
+
+def test_statistics_require_matching_grids():
+    values = monthly([[[1.0, 2.0]]])
+    shifted = monthly([[[1.0, 1.0]]], name="scl_water").assign_coords(x=[5, 6])
+    with pytest.raises(ValueError):
+        fractional_class_statistics(values, {"scl_water": shifted})
+
+
+def test_statistics_reject_extra_dimensions():
+    values = monthly([[[1.0]]]).expand_dims(band=2)
+    with pytest.raises(ValueError, match="unsupported non-spatial dimension 'band'"):
+        fractional_class_statistics(values, {"scl_water": monthly([[[1.0]]], name="scl_water")})
+
+
+def test_statistics_drop_singleton_dimensions():
+    values = monthly([[[1.0, 3.0]]]).expand_dims(band=1)
+    fractions = monthly([[[1.0, 1.0]]], name="scl_water")
+    stats = fractional_class_statistics(values, {"scl_water": fractions})
+    assert stats["classes"]["scl_water"]["medians"] == [2.0]
+
+
+def test_statistics_accept_time_dimension_named_time():
+    values = monthly([[[1.0, 3.0]]]).rename(t="time")
+    fractions = monthly([[[1.0, 1.0]]], name="scl_water").rename(t="time")
+    stats = fractional_class_statistics(values, {"scl_water": fractions})
+    assert stats["times"] == ["2024-01-01"]
+    assert stats["classes"]["scl_water"]["medians"] == [2.0]
+
+
+def test_weighted_median_matches_unweighted_median_for_equal_weights():
+    values = np.array([5.0, 1.0, 3.0, 9.0, 7.0])
+    assert _weighted_median(values, np.ones(5)) == pytest.approx(np.median(values))
+
+
+def test_weighted_median_ignores_zero_weights():
+    values = np.array([1.0, 2.0, 100.0])
+    assert _weighted_median(values, np.array([1.0, 1.0, 0.0])) == pytest.approx(1.5)
+
+
+def test_weighted_median_follows_the_heavier_weight():
+    values = np.array([0.0, 10.0])
+    assert _weighted_median(values, np.array([0.9, 0.1])) < 5
+
+
+def test_histogram_edges_for_constant_values():
+    edges = _histogram_edges(np.full(10, 3.0))
+    assert edges.size == 21
+    assert edges[0] == 2.5 and edges[-1] == 3.5
+
+
+def test_histogram_edges_when_iqr_is_zero():
+    values = np.array([0.0] * 50 + [1.0])
+    edges = _histogram_edges(values)
+    assert edges.size == 21
+    assert edges[0] == 0 and edges[-1] == 1
+
+
+def test_histogram_edges_use_percentiles_for_large_samples():
+    values = np.concatenate([np.linspace(0, 1, 1000), [1e6]])
+    edges = _histogram_edges(values)
+    assert edges[-1] < 2
+    assert 2 <= edges.size <= 51

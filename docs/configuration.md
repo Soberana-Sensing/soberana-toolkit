@@ -1,0 +1,188 @@
+# Configuration reference
+
+A consuming project describes its work in two kinds of YAML file:
+
+| File | Read by | Purpose |
+|------|---------|---------|
+| `config/grids/<name>.yaml` | `grid.load_grid`, the pipeline, the verifier | CRS, pixel size, alignment |
+| `config/datasets/<name>.yaml` | `openeo.s2_l2a_processing`, the verifier | source, dates, AOI, processing, outputs |
+
+All relative paths (grids directory, AOI, output directory) are resolved against the current
+working directory, so run toolkit commands from the consuming project's root. A complete, tested
+example lives in [`examples/`](../examples/); `tests/test_examples.py` builds it on every test run.
+
+Never put credentials in `config/`. openEO authentication goes through the OIDC device flow at
+run time.
+
+## Grid file
+
+```yaml
+name: utm28_30m
+crs: EPSG:32628
+resolution: 30
+resolution_policy: native_or_grid
+align: upper-left
+```
+
+| Key | Required | Values | Notes |
+|-----|----------|--------|-------|
+| `name` | yes | string | Recorded in `run_metadata.json`. Match the file stem so `grid: <name>` finds it. |
+| `crs` | yes | `EPSG:<code>`, integer code, or WKT | `EPSG:` strings become integer codes for the backend; anything else passes through. |
+| `resolution` | yes | positive number | Pixel size in CRS units. |
+| `resolution_policy` | yes | `native_or_grid` | Effective pixel size is `max(resolution, source.native_resolution)`. Pixels never get smaller than the source's native size. |
+| `align` | yes | `upper-left`, `upper-right`, `lower-left`, `lower-right` | Passed to `resample_spatial`. |
+
+Grids are looked up by name in `config/grids/`. Set `SOBERANA_TOOLKIT_GRIDS` to use another
+directory, or pass a path ending in `.yaml`/`.yml` to `load_grid` directly. The SHA-256 of the
+grid file is written into `run_metadata.json`, so any change to it shows up in provenance.
+
+## Dataset file
+
+The complete key set for the Sentinel-2 pipeline. Keys marked *verify* are also read by
+`python -m soberana_toolkit.verify`.
+
+### Top level
+
+| Key | Required | Notes |
+|-----|----------|-------|
+| `name` | yes | Batch job title and metadata name. The verifier falls back to the file stem. |
+| `grid` | yes (*verify*) | Name of a grid in `config/grids/`. |
+| `source` | yes | See below. |
+| `aoi.geojson` | yes | Path to a GeoJSON geometry. It is used for `spatial_extent` and, optionally, clipping. |
+| `processing` | no | Masking, spatial, and temporal settings. |
+| `indices` | no | Named formulas computed from `source.roles`. |
+| `scl_classes` | no | Per-observation SCL class indicators, aggregated into fractions. |
+| `output` | yes | Output bands, directory, and format. |
+
+### `source`
+
+| Key | Required | Default | Notes |
+|-----|----------|---------|-------|
+| `collection` | yes | | openEO collection id, e.g. `SENTINEL2_L2A`. |
+| `time_start` | yes | | ISO date. |
+| `time_end` | yes | | ISO date, **inclusive**. The pipeline adds one day for openEO's exclusive end. |
+| `roles` | yes | | Mapping from formula name to collection band, e.g. `red: B04`. Only these bands and `SCL` are loaded. |
+| `native_resolution` | *verify* | | Source pixel size in grid units. The verifier needs it to apply `resolution_policy`. |
+| `scale` | no | `1.0` | Multiplies spectral bands before masking. Use `0.0001` to get L2A reflectance. `SCL` is never scaled. |
+| `max_cloud_cover` | no | none | Scene-level cloud cover filter, in percent. |
+| `backend_url` | no | `openeo.dataspace.copernicus.eu` | |
+| `provider`, `citation` | no | | Copied into `run_metadata.json`. |
+
+### `processing.mask.scl`
+
+```yaml
+processing:
+  mask:
+    scl:
+      dilation: {kernel1_size: 17, kernel2_size: 77}
+```
+
+When it is present, `dilation` is required. Its keys are passed unchanged to the CDSE
+`to_scl_dilation_mask` process, so you can use any argument that process accepts. The mask is
+applied on the native grid before reprojection. It covers the spectral bands and the
+`scl_classes` indicators. Leave `scl` out (or empty) to disable masking. The older plain
+class-list mask is no longer supported.
+
+### `processing.spatial`
+
+| Key | Default | Notes |
+|-----|---------|---------|
+| `resample.method` | `bilinear` | Resampling for spectral bands and indices. |
+| `resample.scl_method` | `near` | Resampling for SCL class layers and the `n_images` count. |
+| `clip_to_aoi` | `false` | Apply `mask_polygon` with the AOI after reprojection. |
+| `aggregate_window` | none | `{size: [h, w], reducer: mean, boundary: pad, align: upper-left}`. Experimental in openEO. |
+
+Allowed resampling methods: `near`, `bilinear`, `cubic`, `cubicspline`, `lanczos`, `average`,
+`mode`, `max`, `min`, `med`, `q1`, `q3`, `rms`, `sum`.
+
+Reprojection to the grid always happens, whatever is set here: CRS, resolution, and alignment
+come from the grid file.
+
+### `processing.temporal`
+
+```yaml
+processing:
+  temporal:
+    aggregate: {period: month, reducer: median}
+    gap_fill: linear
+```
+
+| Key | Notes |
+|-----|-------|
+| `aggregate.period` | `hour`, `day`, `week`, `dekad`, `month`, `season`, `tropical-season`, `year`, `decade`, `decade-ad`. |
+| `aggregate.intervals` | List of `[start, end]` pairs. Takes precedence over `period`. |
+| `aggregate.labels` | Optional, one label per interval. |
+| `aggregate.reducer` | Required with `aggregate`: `mean`, `median`, `min`, `max`, `sum`, `sd`, `variance`, `first`, `last`, `count`, `product`. SCL class layers always use `mean`, which gives a fraction. |
+| `gap_fill` | `linear` only. Interpolates along `t` and leaves the count bands alone. |
+
+A temporal aggregate also adds two count bands:
+
+- `n_images`: source observations selected in each period, before per-pixel masking. It is
+  always written.
+- `n_valid`: unmasked observations at each pixel. Set `output.n_valid: false` to leave it out.
+
+### `indices`
+
+```yaml
+indices:
+  NDVI:
+    formula: safe_div(nir - red, nir + red)
+    description: Normalized difference vegetation index.
+```
+
+Formulas can use role names, earlier index names (in file order), numbers, `+ - * / **`, unary
+minus, parentheses, and these functions:
+
+| Function | Meaning |
+|----------|---------|
+| `sqrt(x)`, `abs(x)`, `ln(x)`, `log10(x)`, `exp(x)` | as named |
+| `sqrt_clip(x)` | `sqrt(max(x, 0))` |
+| `safe_div(a, b)` | `a / b`, nodata where `b == 0` |
+
+Formulas are parsed against this whitelist and never passed to `eval`, so anything else is
+rejected: attribute access, comparisons, other calls, and string literals.
+
+`safe_div` ends openEO band-math mode. Use it as the outermost operation, or combine its result
+only with numbers: `safe_div(a, b) * 2` is fine. `nir + safe_div(a, b)` raises a
+`BandMathException`. `safe_div(a, b) + nir` builds a `merge_cubes` instead of per-pixel
+arithmetic, which is almost certainly not what you want.
+
+`description` becomes the variable and file `description` attribute in the NetCDF output. The
+browser shows it under the map.
+
+### `scl_classes`
+
+```yaml
+scl_classes:
+  scl_vegetation: 4
+  scl_soil: 5
+  scl_water: 6
+```
+
+Each entry becomes a 0/1 indicator per observation. It is masked like the spectral bands,
+resampled with `scl_method`, and aggregated with `mean`, so the monthly value is the fraction of
+valid observations in those classes. A value can be one class code or a list of codes. Names
+must not clash with roles or indices. The browser's class comparison looks for exactly
+`scl_water`, `scl_soil`, and `scl_vegetation`.
+
+### `output`
+
+| Key | Required | Default | Notes |
+|-----|----------|---------|-------|
+| `bands` | yes | | Roles, indices, or `scl_classes` names to save. Each name becomes a file name, so it cannot contain `/` or be `.`/`..`. |
+| `dir` | *verify* | `out` | Where the graph, metadata, and products are written. The verifier requires it. |
+| `format` | no | `NetCDF` | NetCDF results are split into one `<band>.nc` per band. Other formats are downloaded as the backend returns them. |
+| `options` | no | | Passed to `save_result`. |
+| `job_options` | no | | Passed to `create_job`, e.g. executor memory. |
+| `n_valid` | no | `true` | Only meaningful with a temporal aggregate. |
+| `descriptions` | no | | `{band: text}`. Overrides index descriptions and the defaults for the count bands. |
+
+## What a run writes
+
+Inside `output.dir`:
+
+| File | When |
+|------|------|
+| `process_graph.json` | Every invocation, including `--check` and a plain dry build. |
+| `run_metadata.json` | Every invocation. Grid name, path, and SHA-256, CRS, resolution, dates, AOI, bands, config path, timestamp, and `job_id` after `--run`. |
+| `<band>.nc` | `--run` with NetCDF output. Each file has one variable, the grid CRS as a `crs` grid mapping, and its description. |
