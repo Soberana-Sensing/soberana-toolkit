@@ -7,11 +7,17 @@ import yaml
 from conftest import OfflineConnection
 
 from soberana_toolkit.grid import load_grid
-from soberana_toolkit.openeo.s2_l2a_processing import _requested_output_bands, build_cube
+from soberana_toolkit.openeo import dem_glo30_processing, s1_grd_processing
+from soberana_toolkit.openeo import s2_l2a_processing
+from soberana_toolkit.openeo.s2_l2a_processing import _requested_output_bands
 from soberana_toolkit.project import load_project
 from soberana_toolkit.verify import check_dataset_config, check_project, load_dataset_configs, main
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+BUILDERS = {
+    "dem_glo30": dem_glo30_processing,
+    "s1_grd_monthly": s1_grd_processing,
+}
 
 
 @pytest.fixture
@@ -31,9 +37,11 @@ def test_example_grids_load(example_project):
                          ids=lambda p: p.stem)
 def test_example_dataset_builds_offline(example_project, config):
     cfg = yaml.safe_load(config.read_text())
-    cube = build_cube(cfg, OfflineConnection(), load_grid(cfg["grid"]))
+    module = BUILDERS.get(config.stem, s2_l2a_processing)
+    cube = module.build_cube(cfg, OfflineConnection(), load_grid(cfg["grid"]))
     assert cube.flat_graph()
-    assert _requested_output_bands(cfg)[-2:] == ["n_valid", "n_images"]
+    if module is s2_l2a_processing:
+        assert _requested_output_bands(cfg)[-2:] == ["n_valid", "n_images"]
 
 
 def test_example_dataset_passes_verifier_before_any_run(example_project, capsys):

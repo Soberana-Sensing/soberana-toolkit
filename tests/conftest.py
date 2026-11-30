@@ -49,6 +49,25 @@ class OfflineConnection:
     def list_processes(self):
         return [{"id": process_id} for process_id in self.processes]
 
+    def list_output_formats(self):
+        return {"NetCDF": {"title": "NetCDF"}, "GTiff": {"title": "GeoTiff"}}
+
+    def describe_process(self, process_id):
+        if process_id != "sar_backscatter":
+            raise NotImplementedError(process_id)
+        coefficients = ["beta0", "sigma0-ellipsoid", "sigma0-terrain",
+                        "gamma0-ellipsoid", "gamma0-terrain", None]
+        return {
+            "id": process_id,
+            "parameters": [{
+                "name": "coefficient",
+                "description": "Radiometric correction coefficient.",
+                "schema": {"type": ["string", "null"], "enum": coefficients},
+                "default": "sigma0-ellipsoid",
+                "optional": True,
+            }],
+        }
+
     def load_collection(self, collection_id, **kwargs):
         self.load_calls.append({"collection_id": collection_id, **kwargs})
         cube = DataCube.load_collection(
@@ -69,7 +88,7 @@ class OfflineConnection:
                 ),
             ]
         )
-        return DataCube(cube._pg, metadata=metadata)
+        return DataCube(cube._pg, connection=self, metadata=metadata)
 
 
 @pytest.fixture
