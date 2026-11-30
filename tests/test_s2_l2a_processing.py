@@ -183,6 +183,13 @@ def test_eval_formula_functions_stay_in_band_math(offline_connection, function, 
     assert process in processes(cube)
 
 
+def test_power_works_on_plain_single_band_cubes(offline_connection):
+    cube = offline_connection.load_collection("SENTINEL2_L2A", bands=["B04"])
+    red = cube.filter_bands(["B04"]).rename_labels("bands", ["value"])
+    result = eval_formula("sqrt(red ** 2 + red ** 2)", {"red": red})
+    assert "power" in processes(result)
+
+
 def test_safe_div_masks_zero_denominators(offline_connection):
     env = band_cubes(offline_connection, "B04", "B08")
     cube = eval_formula("safe_div(B08 - B04, B08 + B04)", env)
