@@ -3,6 +3,7 @@
 Requires the ``serve`` extra; skipped when Streamlit or Plotly is not installed.
 """
 
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -133,3 +134,48 @@ def test_app_shows_scene_count_range_when_counts_vary_across_pixels(project):
     app.sidebar.selectbox[0].select(Path("data/derived/s2_l2a_monthly")).run()
     assert not app.exception
     assert "Source images selected for 2024-01-01: 2 to 5." in [i.value for i in app.info]
+
+
+def write_timeline_config(root, start="2024-01-01", end="2024-12-31"):
+    (root / "config" / "timelines").mkdir(parents=True)
+    (root / "config" / "timelines" / "monthly_2024.yaml").write_text(
+        f"name: monthly_2024\nperiod: month\nstart: {start}\nend: {end}\n"
+    )
+    (root / "config" / "datasets").mkdir(parents=True)
+    (root / "config" / "datasets" / "s2_l2a_monthly.yaml").write_text(
+        "name: s2_l2a_monthly\ntimeline: monthly_2024\n"
+    )
+
+
+def test_app_time_slider_follows_timeline(project):
+    write_timeline_config(project)
+    app = run_app()
+    app.sidebar.selectbox[0].select(Path("data/derived/s2_l2a_monthly")).run()
+    assert not app.exception
+    slider = app.sidebar.select_slider[0]
+    assert len(slider.options) == 12
+    assert str(slider.value) == "2024-01-01"
+    assert "Source images selected for 2024-01-01: 4." in [i.value for i in app.info]
+
+
+def test_app_warns_on_timeline_period_without_product_data(project):
+    write_timeline_config(project)
+    app = run_app()
+    app.sidebar.selectbox[0].select(Path("data/derived/s2_l2a_monthly")).run()
+    app.sidebar.select_slider[0].set_value(date(2024, 4, 1)).run()
+    assert not app.exception
+    assert app.warning[0].value == (
+        "No NDVI data for 2024-04-01. This product covers 2024-01-01 to 2024-03-01."
+    )
+    assert not app.subheader
+
+
+def test_app_keeps_product_dates_when_timeline_is_unchecked_period(project):
+    write_timeline_config(project)
+    (project / "config" / "timelines" / "monthly_2024.yaml").write_text(
+        "name: monthly_2024\nperiod: season\nstart: 2024-01-01\nend: 2024-12-31\n"
+    )
+    app = run_app()
+    app.sidebar.selectbox[0].select(Path("data/derived/s2_l2a_monthly")).run()
+    assert not app.exception
+    assert len(app.sidebar.select_slider[0].options) == TIMES.size
