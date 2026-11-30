@@ -2,7 +2,7 @@
 
 This page covers `soberana_toolkit.openeo.s2_l2a_processing`. It explains the openEO graph the
 module builds, the order of its steps, and the `run_metadata.json` it writes. The general
-config-to-product flow is in [`FLOW.md`](FLOW.md). Config keys are in
+config-to-product flow is in [`README.md`](../README.md#how-the-pieces-connect). Config keys are in
 [`configuration.md`](configuration.md).
 
 ## Processing order

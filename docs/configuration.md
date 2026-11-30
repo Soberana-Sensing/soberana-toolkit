@@ -14,7 +14,7 @@ example lives in [`examples/`](../examples/); `tests/test_examples.py` builds it
 Never put credentials in `config/`. openEO authentication goes through the OIDC device flow at
 run time.
 
-## Grid file
+## Grid file example
 
 ```yaml
 name: utm28_30m
