@@ -5,8 +5,15 @@ Usage:
     python -m soberana_toolkit.openeo.s2_l2a_processing cfg.yaml --check
     python -m soberana_toolkit.openeo.s2_l2a_processing cfg.yaml --run
 
-Pipeline order: load -> SCL mask -> scale -> reproject to the grid -> resample/clip -> indices
-                -> temporal aggregation -> gap fill -> spatial window aggregation -> save
+Pipeline order: load -> scale -> dilated SCL mask -> indices at native resolution -> temporal
+                aggregation -> gap fill -> reproject to the grid -> clip -> spatial window
+                aggregation -> save
+
+Indices are computed per observation on the native lattice of the bands they use, at the coarsest
+band resolution in the formula, so no band is upsampled to invent detail. The temporal composite
+therefore runs at native resolution and only its result is reprojected to the grid. This keeps
+per-scene cloud masking and index arithmetic ahead of compositing, which is the order used in the
+Sentinel-2 compositing literature.
 
 Run from the consuming project root so project config, AOI, and output paths resolve correctly.
 When the output format is NetCDF, the downloaded result is split into one file per requested
@@ -117,8 +124,43 @@ def build_mask(cube, scl_cfg: dict):
     if not dil:
         raise KeyError("mask.scl.dilation is required; the plain class-list mask is no longer supported")
     # CDSE to_scl_dilation_mask; input must be a cube with only SCL, output 1 = masked
-    scl_only = cube.filter_bands(["SCL"])
+    scl_only = cube.filter_bands(["SCL"]).band("SCL")
     return scl_only.process("to_scl_dilation_mask", data=scl_only, **dil)
+
+
+def _band_gsd(gsd, fallback: float) -> float:
+    """Ground sample distance from an openEO band gsd object, else the fallback."""
+    if isinstance(gsd, dict):
+        value, unit = gsd.get("value"), gsd.get("unit", "m")
+        if isinstance(value, (int, float)) and value > 0 and unit in (None, "m"):
+            return float(value)
+    if isinstance(gsd, (int, float)) and gsd > 0:
+        return float(gsd)
+    return fallback
+
+
+def band_resolutions(cube, fallback: float) -> dict[str, float]:
+    """Native pixel size per band, read from the collection metadata."""
+    resolutions = {}
+    band_dimension = getattr(getattr(cube, "metadata", None), "band_dimension", None)
+    for band in (band_dimension.bands if band_dimension else []):
+        resolutions[band.name] = _band_gsd(band.gsd, fallback)
+    return resolutions
+
+
+def formula_names(expr: str) -> set[str]:
+    """Names referenced by a formula, including function names."""
+    return {node.id for node in ast.walk(ast.parse(expr, mode="eval"))
+            if isinstance(node, ast.Name)}
+
+
+def mask_cube(cube, mask, cube_resolution: float, mask_resolution: float):
+    """Apply a mask on the cube's own lattice, resampling the mask if the grids differ."""
+    if mask is None:
+        return cube
+    if cube_resolution != mask_resolution:
+        mask = mask.resample_cube_spatial(cube, method="near")
+    return cube.mask(mask)
 
 
 # ---------------------------------------------------------------- spatial / temporal helpers
@@ -129,20 +171,14 @@ def get_aoi(aoi: dict):
     return json.loads(Path(aoi["geojson"]).read_text())
 
 
-def apply_spatial(cube, sp: dict, geojson, method_key: str, grid: Grid):
-    """Reproject to the grid CRS and resolution, then clip to the AOI polygon.
-
-    Resolution and alignment come from the grid so a datatype config cannot contradict them.
-    """
+def apply_spatial(cube, sp: dict, method_key: str, grid: Grid):
+    """Resample to the grid CRS and resolution. Clipping happens once, after the merge."""
     rs = sp.get("resample") or {}
-    default_method = "bilinear" if method_key == "method" else "near"
+    default_method = "bilinear" if method_key == "method" else "average"
     method = rs.get(method_key, default_method)
     _check(method, RESAMPLE_METHODS, f"spatial.resample.{method_key}")
-    cube = cube.resample_spatial(resolution=grid.resolution, projection=grid.crs,
+    return cube.resample_spatial(resolution=grid.resolution, projection=grid.crs,
                                  method=method, align=grid.align)
-    if sp.get("clip_to_aoi"):
-        cube = cube.mask_polygon(geojson)
-    return cube
 
 
 def temporal_aggregate(cube, agg: dict, reducer: str):
@@ -176,26 +212,46 @@ def build_cube(cfg: dict, conn, grid: Grid):
         max_cloud_cover=src.get("max_cloud_cover"),
     )
 
-    # 2. scale spectral bands (indices like SI1 expect reflectance); SCL stays untouched
+    fallback = float(src.get("native_resolution", grid.resolution))
+    native = band_resolutions(cube, fallback)
+    scl_resolution = native.get("SCL", fallback)
+
+    # 2. spectral roles stay on their native lattice; scale reflectance only.
+    # Each role is a plain single-band cube (band label "value", outside band-math mode) so
+    # formulas combine bands from different native resolutions through merge_cubes.
     scale = src.get("scale", 1.0)
     spectral = cube.filter_bands(codes)
     if scale != 1.0:
         spectral = spectral.apply(lambda x: x * scale)
+    env: dict = {
+        role: spectral.filter_bands([code]).rename_labels("bands", ["value"])
+        for role, code in roles.items()
+    }
+    env_resolution: dict[str, float] = {
+        role: native.get(code, fallback) for role, code in roles.items()
+    }
 
-    # 3. mask on the native grid (before any resampling)
+    # 3. dilated SCL mask on the native grid, before any resampling
     mask = build_mask(cube, proc.get("mask", {}).get("scl", {}))
-    if mask is not None:
-        spectral = spectral.mask(mask)
 
-    # 4. spatial: always reproject to the grid, then optional resample and clip
-    spectral = apply_spatial(spectral, spatial_cfg, geojson, "method", grid)
-
-    # 5. formula environment: role name -> single-band cube
-    env = {role: spectral.band(code) for role, code in roles.items()}
+    # 4. indices per observation, at the coarsest native band in the formula; mask there
     for name, spec in (cfg.get("indices") or {}).items():
-        env[name] = eval_formula(spec["formula"], env)
+        used = sorted(formula_names(spec["formula"]) & set(env))
+        if not used:
+            raise ValueError(f"index '{name}' formula references no role or earlier index")
+        target_resolution = max(env_resolution[operand] for operand in used)
+        target = next(env[operand] for operand in used
+                      if env_resolution[operand] == target_resolution)
+        operands = {
+            operand: env[operand] if env_resolution[operand] == target_resolution
+            else env[operand].resample_cube_spatial(target, method="average")
+            for operand in used
+        }
+        index = eval_formula(spec["formula"], operands)
+        env[name] = mask_cube(index, mask, target_resolution, scl_resolution)
+        env_resolution[name] = target_resolution
 
-    # 6. SCL class layers: 0/1 indicator per observation, masked like the bands; "mean" later = fraction
+    # 5. SCL class layers: 0/1 indicator per observation, masked like the bands; "mean" later = fraction
     scl_layers = {}
     scl_cube = cube.filter_bands(["SCL"])
     for name, classes in (cfg.get("scl_classes") or {}).items():
@@ -205,55 +261,63 @@ def build_cube(cfg: dict, conn, grid: Grid):
         ind = reduce(lambda a, b: a | b, [scl_cube == c for c in classes]) * 1.0
         if mask is not None:
             ind = ind.mask(mask)
-        ind = apply_spatial(ind, spatial_cfg, geojson, "scl_method", grid)
         scl_layers[name] = ind.rename_labels("bands", [name])
 
-    # 7. assemble requested outputs as (name, cube) with a band dimension
+    # 6. assemble requested outputs as (name, cube, resampling key)
     parts = []
     for name in out["bands"]:
         if name in scl_layers:
-            parts.append((name, scl_layers[name]))
+            parts.append((name, scl_layers[name], "scl_method"))
         elif name in env:
-            parts.append((name, env[name].add_dimension("bands", name, type="bands")))  # .band() drops band dim
+            band = env[name]
+            if name in roles:  # raw roles are masked here; indices were masked at step 4
+                band = mask_cube(band, mask, env_resolution[name], scl_resolution)
+            parts.append((name, band.rename_labels("bands", [name]), "method"))
         else:
-            raise KeyError(f"output.bands has unknown '{name}'. Known: {sorted(list(env) + list(scl_layers))}")
+            raise KeyError(f"output.bands has unknown '{name}'. "
+                           f"Known: {sorted(list(env) + list(scl_layers))}")
 
-    # 8. temporal aggregation (+ valid observation count) and gap fill
+    # 7. temporal aggregation at native resolution (+ observation counts) and gap fill
     agg = temporal_cfg.get("aggregate")
     if agg:
-        parts = [(n, temporal_aggregate(c, agg, "mean" if n in scl_layers else agg["reducer"])) for n, c in parts]
+        parts = [(n, temporal_aggregate(c, agg, "mean" if key == "scl_method" else agg["reducer"]), key)
+                 for n, c, key in parts]
         if _include_n_valid(cfg):
-            first = next(iter(roles.values()))
-            n = temporal_aggregate(spectral.band(first), agg, "count")
-            parts.append(("n_valid", n.add_dimension("bands", "n_valid", type="bands")))
+            first = next(iter(roles))
+            valid = mask_cube(env[first], mask, env_resolution[first], scl_resolution)
+            n = temporal_aggregate(valid, agg, "count")
+            parts.append(("n_valid", n.rename_labels("bands", ["n_valid"]), "scl_method"))
         if _include_n_images(cfg):
             scene_cube = cube.filter_bands(["SCL"]).band("SCL")
             scene_cube = scene_cube.process(
                 "replace_nodata", data=scene_cube, replacement=1
             )
-            scene_cube = apply_spatial(
-                scene_cube, spatial_cfg, geojson, "scl_method", grid
-            )
             n = temporal_aggregate(scene_cube, agg, "count")
-            parts.append(("n_images", n.add_dimension("bands", "n_images", type="bands")))
+            parts.append(("n_images", n.add_dimension("bands", "n_images", type="bands"), "scl_method"))
         gap_fill = temporal_cfg.get("gap_fill")
         if gap_fill is not None:
             _check(gap_fill, GAP_FILL, "temporal.gap_fill")
             parts = [(n, c if n in {"n_valid", "n_images"} else c.apply_dimension(
                 dimension="t", process="array_interpolate_linear"
-            ))
-                     for n, c in parts]
- 
-    # 9. spatial window aggregation (experimental in openEO)
+            ), key)
+                     for n, c, key in parts]
+
+    # 8. only now reproject the composite to the grid
+    parts = [(n, apply_spatial(c, spatial_cfg, key, grid), key) for n, c, key in parts]
+
+    # 9. spatial window aggregation (experimental in openEO), on the grid
     win = spatial_cfg.get("aggregate_window")
     if win:
         _check(win.get("reducer", "mean"), REDUCERS, "spatial.aggregate_window.reducer")
         parts = [(n, c.aggregate_spatial_window(reducer=win.get("reducer", "mean"), size=win["size"],
                                                 boundary=win.get("boundary", "pad"),
-                                                align=win.get("align", "upper-left")))
-                 for n, c in parts]
- 
-    return reduce(lambda a, b: a.merge_cubes(b), [c for _, c in parts])
+                                                align=win.get("align", "upper-left")), key)
+                 for n, c, key in parts]
+
+    merged = reduce(lambda a, b: a.merge_cubes(b), [c for _, c, _ in parts])
+    if spatial_cfg.get("clip_to_aoi"):
+        merged = merged.mask_polygon(geojson)
+    return merged
  
  
 # ---------------------------------------------------------------- run metadata

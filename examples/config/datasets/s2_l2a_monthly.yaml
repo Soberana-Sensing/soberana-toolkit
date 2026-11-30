@@ -32,8 +32,8 @@ processing:
   spatial:
     clip_to_aoi: true
     resample:
-      method: bilinear          # spectral bands and indices
-      scl_method: near          # SCL class layers and n_images
+      method: bilinear          # indices and raw bands, after compositing
+      scl_method: average       # class fractions and counts, after compositing
   temporal:
     aggregate:
       period: month

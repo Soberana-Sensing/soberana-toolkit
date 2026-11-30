@@ -54,6 +54,24 @@ The complete key set for the Sentinel-2 pipeline. Keys marked *verify* are also 
 | `scl_classes` | no | Per-observation SCL class indicators, aggregated into fractions. |
 | `output` | yes | Output bands, directory, and format. |
 
+### Processing order
+
+```text
+load bands + SCL -> scale -> build dilated SCL mask -> index formulas at native band resolution
+-> temporal aggregation -> gap fill -> reproject to the grid -> AOI clip -> spatial window
+```
+
+Indices run per observation, before compositing, on the native lattice of the bands in each
+formula. When a formula mixes band resolutions, every operand is resampled to the coarsest band
+in that formula with `average`; nothing is upsampled to invent detail. For example, NDVI from
+B04 and B08 stays at 10 m, while NDMI from B08 (10 m) and B11 (20 m) is computed at 20 m.
+Native pixel sizes come from the collection metadata (`gsd`); `source.native_resolution` is the
+fallback when the backend does not publish them.
+
+Only the temporal composite is reprojected to the grid. This keeps cloud masking and index
+arithmetic ahead of compositing, the order used in Sentinel-2 compositing practice, and avoids
+building the composite from reflectance pixels that were already mixed by resampling.
+
 ### `source`
 
 | Key | Required | Default | Notes |
@@ -79,16 +97,17 @@ processing:
 
 When it is present, `dilation` is required. Its keys are passed unchanged to the CDSE
 `to_scl_dilation_mask` process, so you can use any argument that process accepts. The mask is
-applied on the native grid before reprojection. It covers the spectral bands and the
-`scl_classes` indicators. Leave `scl` out (or empty) to disable masking. The older plain
-class-list mask is no longer supported.
+built on the native SCL grid and applied to each index and raw band on that band's own lattice,
+before any compositing or reprojection. It covers the spectral bands and the `scl_classes`
+indicators. Leave `scl` out (or empty) to disable masking. The older plain class-list mask is no
+longer supported.
 
 ### `processing.spatial`
 
 | Key | Default | Notes |
 |-----|---------|---------|
-| `resample.method` | `bilinear` | Resampling for spectral bands and indices. |
-| `resample.scl_method` | `near` | Resampling for SCL class layers and the `n_images` count. |
+| `resample.method` | `bilinear` | Reprojection of spectral bands and indices. |
+| `resample.scl_method` | `average` | Reprojection of SCL class fractions and the `n_images`/`n_valid` counts. |
 | `clip_to_aoi` | `false` | Apply `mask_polygon` with the AOI after reprojection. |
 | `aggregate_window` | none | `{size: [h, w], reducer: mean, boundary: pad, align: upper-left}`. Experimental in openEO. |
 
@@ -96,7 +115,12 @@ Allowed resampling methods: `near`, `bilinear`, `cubic`, `cubicspline`, `lanczos
 `mode`, `max`, `min`, `med`, `q1`, `q3`, `rms`, `sum`.
 
 Reprojection to the grid always happens, whatever is set here: CRS, resolution, and alignment
-come from the grid file.
+come from the grid file. It is the last spatial step, after masking, index arithmetic and
+temporal aggregation, so the composite is built at native resolution and resampled once.
+
+`average` is the default for class fractions and counts because they are continuous values once
+aggregated. A `near` reprojection would copy a single native value instead of averaging the
+native pixels under the grid pixel.
 
 ### `processing.temporal`
 
@@ -142,10 +166,10 @@ minus, parentheses, and these functions:
 Formulas are parsed against this whitelist and never passed to `eval`, so anything else is
 rejected: attribute access, comparisons, other calls, and string literals.
 
-`safe_div` ends openEO band-math mode. Use it as the outermost operation, or combine its result
-only with numbers: `safe_div(a, b) * 2` is fine. `nir + safe_div(a, b)` raises a
-`BandMathException`. `safe_div(a, b) + nir` builds a `merge_cubes` instead of per-pixel
-arithmetic, which is almost certainly not what you want.
+The pipeline evaluates formulas over plain single-band cubes, so parsed terms combine freely:
+`nir + safe_div(a, b)` is valid. (Calling `eval_formula` directly with openEO band-math cubes is
+different: `safe_div` leaves band-math mode and that combination raises `BandMathException`. The
+pipeline does not use that mode.)
 
 `description` becomes the variable and file `description` attribute in the NetCDF output. The
 browser shows it under the map.
@@ -160,10 +184,10 @@ scl_classes:
 ```
 
 Each entry becomes a 0/1 indicator per observation. It is masked like the spectral bands,
-resampled with `scl_method`, and aggregated with `mean`, so the monthly value is the fraction of
-valid observations in those classes. A value can be one class code or a list of codes. Names
-must not clash with roles or indices. The browser's class comparison looks for exactly
-`scl_water`, `scl_soil`, and `scl_vegetation`.
+aggregated with `mean` at native SCL resolution, then reprojected with `scl_method`, so the
+monthly value is the fraction of valid observations in those classes. A value can be one class
+code or a list of codes. Names must not clash with roles or indices. The browser's class
+comparison looks for exactly `scl_water`, `scl_soil`, and `scl_vegetation`.
 
 ### `output`
 

@@ -9,7 +9,7 @@ import pytest
 import rioxarray  # noqa: F401
 import xarray as xr
 import yaml
-from conftest import AOI, OfflineConnection
+from conftest import OfflineConnection
 from openeo.rest import BandMathException
 
 from soberana_toolkit.openeo import s2_l2a_processing as s2
@@ -21,10 +21,13 @@ from soberana_toolkit.openeo.s2_l2a_processing import (
     _output_descriptions,
     _requested_output_bands,
     apply_spatial,
+    band_resolutions,
     build_cube,
     build_mask,
     eval_formula,
+    formula_names,
     get_aoi,
+    mask_cube,
     split_netcdf_by_band,
     temporal_aggregate,
     used_processes,
@@ -103,9 +106,37 @@ def nodes(cube, process_id: str) -> list[dict]:
     return [node for node in cube.flat_graph().values() if node["process_id"] == process_id]
 
 
+def upstream_processes(graph: dict, value) -> set[str]:
+    """Process ids feeding a node argument, following from_node references."""
+    found: set[str] = set()
+    if isinstance(value, dict):
+        if "from_node" in value:
+            node = graph.get(value["from_node"])
+            if node is None:
+                return found
+            found.add(node["process_id"])
+            found |= upstream_processes(graph, node.get("arguments", {}))
+        else:
+            if "process_id" in value:
+                found.add(value["process_id"])
+            for item in value.values():
+                found |= upstream_processes(graph, item)
+    elif isinstance(value, list):
+        for item in value:
+            found |= upstream_processes(graph, item)
+    return found
+
+
 def added_labels(cube) -> set[str]:
-    """Band labels attached with add_dimension (index, role and count outputs)."""
-    return {node["arguments"]["label"] for node in nodes(cube, "add_dimension")}
+    """Band labels of the merged outputs (renamed index/role bands, added count bands)."""
+    labels = {node["arguments"]["label"] for node in nodes(cube, "add_dimension")}
+    labels |= {
+        label
+        for node in nodes(cube, "rename_labels")
+        for label in node["arguments"]["target"]
+        if node["arguments"]["dimension"] == "bands" and label != "value"
+    }
+    return labels
 
 
 def band_cubes(connection, *bands):
@@ -230,23 +261,60 @@ def test_get_aoi_requires_geojson():
 
 def test_apply_spatial_uses_grid_and_defaults(offline_connection, grid):
     cube = offline_connection.load_collection("SENTINEL2_L2A", bands=["B04"])
-    result = apply_spatial(cube, {}, AOI, "method", grid)
+    result = apply_spatial(cube, {}, "method", grid)
     (node,) = nodes(result, "resample_spatial")
     assert node["arguments"]["resolution"] == 30
     assert node["arguments"]["projection"] == 32628
     assert node["arguments"]["align"] == "upper-left"
     assert node["arguments"]["method"] == "bilinear"
-    assert "mask_polygon" not in processes(result)
 
-    scl = apply_spatial(cube, {"clip_to_aoi": True}, AOI, "scl_method", grid)
-    assert nodes(scl, "resample_spatial")[0]["arguments"]["method"] == "near"
-    assert "mask_polygon" in processes(scl)
+    scl = apply_spatial(cube, {}, "scl_method", grid)
+    assert nodes(scl, "resample_spatial")[0]["arguments"]["method"] == "average"
 
 
 def test_apply_spatial_rejects_unknown_method(offline_connection, grid):
     cube = offline_connection.load_collection("SENTINEL2_L2A", bands=["B04"])
     with pytest.raises(ValueError, match="spatial.resample.method: 'nearest'"):
-        apply_spatial(cube, {"resample": {"method": "nearest"}}, AOI, "method", grid)
+        apply_spatial(cube, {"resample": {"method": "nearest"}}, "method", grid)
+
+
+def test_band_resolutions_reads_metadata_gsd(offline_connection):
+    cube = offline_connection.load_collection("SENTINEL2_L2A", bands=["B02", "B11", "SCL", "X"])
+    assert band_resolutions(cube, 10) == {"B02": 10, "B11": 20, "SCL": 20, "X": 10}
+
+
+def test_band_resolutions_falls_back_without_metadata():
+    class Bare:
+        metadata = None
+
+    assert band_resolutions(Bare(), 20) == {}
+
+
+def test_band_gsd_accepts_numbers_and_rejects_bad_units():
+    assert s2._band_gsd({"value": 20, "unit": "m"}, 10) == 20
+    assert s2._band_gsd({"value": 20, "unit": "km"}, 10) == 10
+    assert s2._band_gsd(20, 10) == 20
+    assert s2._band_gsd(None, 10) == 10
+
+
+def test_formula_names_includes_functions():
+    assert formula_names("safe_div(nir - red, nir + red)") == {"safe_div", "nir", "red"}
+
+
+def test_mask_cube_resamples_mask_when_grids_differ(offline_connection):
+    cube = offline_connection.load_collection("SENTINEL2_L2A", bands=["B04"])
+    mask = cube.filter_bands(["B04"]) * 0
+    result = mask_cube(cube, mask, 10, 20)
+    assert "resample_cube_spatial" in processes(result)
+    assert nodes(result, "resample_cube_spatial")[0]["arguments"]["method"] == "near"
+
+    same_grid = mask_cube(cube, mask, 20, 20)
+    assert "resample_cube_spatial" not in processes(same_grid)
+
+
+def test_mask_cube_is_a_no_op_without_a_mask(offline_connection):
+    cube = offline_connection.load_collection("SENTINEL2_L2A", bands=["B04"])
+    assert mask_cube(cube, None, 10, 20) is cube
 
 
 def test_temporal_aggregate_by_period(offline_connection):
@@ -324,8 +392,12 @@ def test_build_cube_graph_contains_each_pipeline_stage(s2_config, offline_connec
 
     labels = added_labels(cube)
     assert {"NDVI", "SI1", "n_valid", "n_images"} <= labels
-    renamed = [node["arguments"]["target"] for node in nodes(cube, "rename_labels")]
-    assert sorted(renamed) == [["scl_soil"], ["scl_vegetation"], ["scl_water"]]
+    renamed = sorted(
+        node["arguments"]["target"][0]
+        for node in nodes(cube, "rename_labels")
+        if node["arguments"]["target"][0].startswith("scl_")
+    )
+    assert renamed == ["scl_soil", "scl_vegetation", "scl_water"]
 
 
 def test_build_cube_reducers_per_output(s2_config, offline_connection, grid):
@@ -356,7 +428,7 @@ def test_build_cube_without_temporal_aggregation(s2_config, offline_connection, 
     cube = build_cube(s2_config, offline_connection, grid)
     used = processes(cube)
     assert "aggregate_temporal_period" not in used
-    assert "merge_cubes" not in used
+    assert added_labels(cube) == {"NDVI"}
 
 
 def test_build_cube_gap_fill_skips_count_bands(s2_config, offline_connection, grid):
@@ -412,6 +484,37 @@ def test_indices_can_reference_earlier_indices(s2_config, offline_connection, gr
     s2_config["output"]["bands"] = ["NDVI2"]
     cube = build_cube(s2_config, offline_connection, grid)
     assert "NDVI2" in added_labels(cube)
+
+
+def test_build_cube_computes_mixed_resolution_indices_at_the_coarsest_band(
+    s2_config, offline_connection, grid
+):
+    s2_config["indices"]["NDMI"] = {"formula": "safe_div(nir - swir1, nir + swir1)"}
+    s2_config["output"]["bands"] = ["NDMI"]
+    cube = build_cube(s2_config, offline_connection, grid)
+
+    methods = [node["arguments"]["method"] for node in nodes(cube, "resample_cube_spatial")]
+    assert "average" in methods  # nir 10 m -> swir1 20 m, no invented detail
+    assert "near" in methods  # the 20 m mask onto the 10 m NDVI grid
+
+
+def test_build_cube_reprojects_only_after_temporal_aggregation(
+    s2_config, offline_connection, grid
+):
+    cube = build_cube(s2_config, offline_connection, grid)
+    resamples = nodes(cube, "resample_spatial")
+    assert resamples
+    for node in resamples:
+        assert "aggregate_temporal_period" in upstream_processes(
+            cube.flat_graph(), node["arguments"]["data"]
+        )
+
+
+def test_build_cube_rejects_an_index_formula_without_roles(s2_config, offline_connection, grid):
+    s2_config["indices"] = {"CONST": {"formula": "1.5 * 2"}}
+    s2_config["output"]["bands"] = ["CONST"]
+    with pytest.raises(ValueError, match="references no role"):
+        build_cube(s2_config, offline_connection, grid)
 
 
 # ---------------------------------------------------------------- outputs and metadata

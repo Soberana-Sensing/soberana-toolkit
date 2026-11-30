@@ -28,6 +28,13 @@ AOI = {
     "coordinates": [[[-16.5, 12.5], [-16.4, 12.5], [-16.4, 12.6], [-16.5, 12.6], [-16.5, 12.5]]],
 }
 
+# Native ground sample distances of the Sentinel-2 L2A bands used in the tests.
+BAND_GSD = {
+    "B02": 10, "B03": 10, "B04": 10, "B08": 10,
+    "B05": 20, "B06": 20, "B07": 20, "B8A": 20, "B11": 20, "B12": 20,
+    "SCL": 20,
+}
+
 
 class OfflineConnection:
     """Stand-in for ``openeo.Connection`` that builds graphs without a backend."""
@@ -52,7 +59,14 @@ class OfflineConnection:
                 SpatialDimension("x", [0, 1]),
                 SpatialDimension("y", [0, 1]),
                 TemporalDimension("t", [None, None]),
-                BandDimension("bands", [Band(name) for name in kwargs["bands"]]),
+                BandDimension(
+                    "bands",
+                    [
+                        Band(name, gsd={"value": BAND_GSD[name], "unit": "m"})
+                        if name in BAND_GSD else Band(name)
+                        for name in kwargs["bands"]
+                    ],
+                ),
             ]
         )
         return DataCube(cube._pg, metadata=metadata)
@@ -111,7 +125,7 @@ def s2_config(aoi_path) -> dict:
             "mask": {"scl": {"dilation": {"kernel1_size": 17, "kernel2_size": 77}}},
             "spatial": {
                 "clip_to_aoi": True,
-                "resample": {"method": "bilinear", "scl_method": "near"},
+                "resample": {"method": "bilinear", "scl_method": "average"},
             },
             "temporal": {"aggregate": {"period": "month", "reducer": "median"}},
         },
