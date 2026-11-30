@@ -3,6 +3,7 @@ import pytest
 import xarray as xr
 
 from soberana_toolkit.serve.catalog import (
+    count_range,
     discover_dataset_variables,
     discover_datasets,
     discover_products,
@@ -10,7 +11,6 @@ from soberana_toolkit.serve.catalog import (
     find_valid_count_product,
     load_variable_formula,
     matching_count_slice,
-    single_count_value,
     spatial_coordinates,
     spatial_variables,
 )
@@ -129,11 +129,10 @@ def test_matching_count_slice_uses_the_selected_time():
     assert matching_count_slice(dataset, "n_images", np.datetime64("2024-03-01")) is None
 
 
-def test_single_count_value_requires_spatially_constant_counts():
-    assert single_count_value(np.array([[4, 4], [4, np.nan]])) == 4.0
-    assert single_count_value(np.array([np.nan])) is None
-    with pytest.raises(ValueError, match="varies across pixels"):
-        single_count_value(np.array([[2, 4]]))
+def test_count_range_spans_finite_pixel_counts():
+    assert count_range(np.array([[4, 4], [4, np.nan]])) == (4.0, 4.0)
+    assert count_range(np.array([[2, 4]])) == (2.0, 4.0)
+    assert count_range(np.array([np.nan])) is None
 
 
 def test_fractional_class_statistics_use_soft_membership_weights():

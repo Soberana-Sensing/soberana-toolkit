@@ -15,13 +15,13 @@ from soberana_toolkit.ml.clustering import (
     raster_elbow_curve,
 )
 from soberana_toolkit.serve.catalog import (
+    count_range,
     discover_dataset_variables,
     discover_datasets,
     find_scene_count_product,
     find_valid_count_product,
     load_variable_formula,
     matching_count_slice,
-    single_count_value,
     spatial_coordinates,
     spatial_variables,
 )
@@ -175,9 +175,9 @@ with xr.open_dataset(selected_path, decode_coords="all") as dataset:
                 count_dataset, "n_images", selected_time
             )
             if scene_count_data is not None:
-                scene_count = single_count_value(scene_count_data.values)
+                scene_count = count_range(scene_count_data.values)
     elif selected_path.name == "n_images.nc" and selected_time is not None:
-        scene_count = single_count_value(data.values)
+        scene_count = count_range(data.values)
 
     extra_dims = [dim for dim in data.dims if dim not in (x_name, y_name)]
     for dim in extra_dims:
@@ -332,7 +332,9 @@ if scene_count_path is not None or selected_path.name == "n_images.nc":
     if scene_count is None:
         st.warning(f"No matching monthly source-image count found for {time_label}.")
     else:
-        st.info(f"Source images selected for {time_label}: {scene_count:g}.")
+        low, high = scene_count
+        counts = f"{low:g}" if low == high else f"{low:g} to {high:g}"
+        st.info(f"Source images selected for {time_label}: {counts}.")
 
 finite_values = values[np.isfinite(values)]
 if finite_values.size == 0:
