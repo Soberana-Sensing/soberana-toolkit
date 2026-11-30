@@ -155,11 +155,11 @@ native pixels under the grid pixel.
 ## Timeline file
 
 ```yaml
-# config/timelines/monthly_2024.yaml
-name: monthly_2024
+# config/timelines/monthly_2016_2025.yaml
+name: monthly_2016_2025
 period: month          # openEO period name, same list as processing.temporal.aggregate.period
-start: 2024-01-01      # first period starts here
-end: 2024-12-31        # inclusive
+start: 2016-01-01      # first period starts here
+end: 2025-12-31        # inclusive
 ```
 
 A timeline is the only place a temporal period is set. Every dataset in a project names one
@@ -172,7 +172,7 @@ rule. `hour`, `season`, `tropical-season` and `decade` are not checked yet. Cust
 not supported by timelines either, so a dataset that uses them fails the check.
 
 Copy `examples/config/timelines/monthly_2016_2025.yaml` as a starting point for a 2016-01-01 to
-2025-12-31 monthly project, or `monthly_2024.yaml` for a single year.
+2025-12-31 monthly project.
 
 ### `processing.temporal`
 

@@ -4,7 +4,7 @@ group: optical
 
 # CRS, pixel size and alignment all come from this grid. Do not restate them here.
 grid: utm28_30m
-timeline: monthly_2024
+timeline: monthly_2016_2025
 
 aoi:
   geojson: data/aoi/example.geojson
