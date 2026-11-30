@@ -2,6 +2,6 @@
 # Copy to config/project.yaml in a consuming project. The verifier reads it automatically.
 name: example
 grid: utm28_30m
-timeline: monthly_2024
+timeline: monthly_2016_2025
 datasets:
   - s2_l2a_monthly
