@@ -1,0 +1,70 @@
+# One datatype, one file. source: where it comes from; processing: how it is computed; output: what the cube holds.
+name: dem_glo30
+group: terrain
+
+# CRS, pixel size and alignment all come from this grid. Do not restate them here.
+# The grid CRS MUST be projected (metres): slope is a ratio of height to horizontal distance.
+grid: utm28_30m
+# No timeline: static product, verified without a time axis.
+static: true
+
+aoi:
+  geojson: data/aoi/example.geojson
+
+source:
+  kind: openeo
+  provider: Copernicus Data Space Ecosystem, via openEO
+  collection: COPERNICUS_30
+  citation: "Copernicus DEM GLO-30, (c) DLR e.V. 2010-2014 and (c) Airbus Defence and Space GmbH 2014-2018, provided under COPERNICUS by the European Union and ESA"
+  band: DEM
+  native_resolution: 30            # 1 arc-second posting, ~30 m
+  # Heights are orthometric (EGM2008 geoid), metres. GLO-30 is a DSM: canopy and buildings are included,
+  # so heights over forest or built-up areas sit above the bare ground.
+  # Static product: no time dimension is requested (a singleton t dimension, if the backend adds one, is dropped).
+
+processing:
+  mask:
+    # Copernicus DEM sets the sea to 0 m. Slope and TPI next to it would be artefacts. Set a threshold (e.g. 0)
+    # to mask pixels <= threshold and everything whose derivative window touches them.
+    # Leave null if the AOI has real land at or below 0 m (salt flats, tidal areas, polders).
+    below_m: null
+
+  spatial:
+    # Reprojection from the native geographic grid to the grid CRS. Elevation is continuous:
+    # bilinear or cubic. Never "near" (stair-steps that show up as spurious slope).
+    resample:
+      method: bilinear
+    # clip_to_aoi: false             # mask_polygon: pixels outside the aoi.geojson polygon become nodata
+
+  terrain:
+    # Where the derivatives are computed.
+    #   native: at the native pixel size (min of source native and effective grid size), then averaged to the grid.
+    #           Keeps local relief; the grid layer is the mean slope of the cell.
+    #   grid:   the DEM is resampled to the grid first, then derivatives are taken. Slope of the coarse surface,
+    #           which is smoother and lower. Same result as native when the grid is 30 m.
+    derivative_scale: native
+
+    slope:
+      method: horn                   # horn | zevenbergen_thorne
+                                     #   horn: 3x3 weighted, 8 neighbours, damps DEM noise (GDAL / ArcGIS default).
+                                     #   zevenbergen_thorne: 4 neighbours, better on smooth surfaces, more noise-sensitive.
+    tpi:
+      # Topographic Position Index (Weiss 2001): elevation minus the mean of a circular neighbourhood
+      # (centre excluded). Positive = higher than surroundings (ridges, mounds), negative = depressions.
+      # In flat terrain, slope is mostly DEM noise; TPI at a few scales is the more informative layer.
+      radii_m: [90, 300]
+    border: 0                
+
+output:
+  # Layer names: dem, slope_deg, tpi_<radius>m for every radius in terrain.tpi.radii_m (e.g. tpi_90m, tpi_300m).
+  bands: [dem, slope_deg]
+  descriptions:
+    dem: "Copernicus GLO-30 surface elevation in metres above the EGM2008 geoid, reprojected to the grid. A digital surface model: includes canopy and buildings."
+    slope_deg: "Terrain slope in degrees from horizontal (0 flat, 90 vertical), computed in the projected grid CRS from the DEM. Over flat ground it is dominated by DEM noise and should be treated as a weak covariate."
+  format: NetCDF                     # NetCDF writes one <band>.nc per band; GTiff gives one multi-band file
+  # options: {}                      # passed to save_result(options=...)
+  dir: data/derived/dem_glo30
+  job_options:
+    driver-memory: 2G
+    executor-memory: 2G
+    executor-memoryOverhead: 1G

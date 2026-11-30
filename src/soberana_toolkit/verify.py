@@ -222,7 +222,10 @@ def check_dataset_config(path: str | Path) -> list[Finding]:
     if native_resolution <= 0:
         return [_error("dataset_config", f"{name}: source.native_resolution must be positive")]
 
-    timeline, timeline_findings = _check_timeline(name, data)
+    if data.get("static") is True:
+        timeline, timeline_findings = None, []
+    else:
+        timeline, timeline_findings = _check_timeline(name, data)
     if timeline_findings:
         return timeline_findings
 

@@ -152,6 +152,17 @@ def test_dataset_config_requires_timeline_with_matching_period(tmp_path, grid, m
     assert "timeline 'missing_timeline'" in check_dataset_config(config)[0].message
 
 
+def test_static_dataset_config_needs_no_timeline(tmp_path, grid, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    config = create_dataset_config(tmp_path, grid)
+    text = config.read_text()
+    config.write_text(
+        text.replace("timeline: monthly_test\n", "static: true\n").split("processing:")[0]
+        + "output:\n  dir: data/derived/s2\n"
+    )
+    assert levels(check_dataset_config(config)) == []
+
+
 def test_dataset_config_checks_each_netcdf(tmp_path, grid, monkeypatch):
     monkeypatch.chdir(tmp_path)
     config = create_dataset_config(tmp_path, grid)
