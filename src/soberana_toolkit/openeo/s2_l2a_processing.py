@@ -35,6 +35,7 @@ import openeo
 import rioxarray  # noqa: F401  (registers the .rio accessor)
 import xarray as xr
 import yaml
+from openeo.internal.graph_building import PGNode
 
 from soberana_toolkit.grid import Grid, load_grid
  
@@ -186,8 +187,10 @@ def apply_spatial(cube, sp: dict, method_key: str, grid: Grid):
                                  method=method, align=grid.align)
 
 
-def temporal_aggregate(cube, agg: dict, reducer: str):
+def temporal_aggregate(cube, agg: dict, reducer: str, count_nulls: bool = False):
     _check(reducer, REDUCERS, "temporal reducer")
+    if count_nulls:  # count(condition=true) counts null observations too; no replace_nodata needed
+        reducer = PGNode("count", data={"from_parameter": "data"}, condition=True)
     if "intervals" in agg:  # takes precedence over period
         labels = agg.get("labels")
         if labels is not None and len(labels) != len(agg["intervals"]):
@@ -294,10 +297,7 @@ def build_cube(cfg: dict, conn, grid: Grid):
             parts.append(("n_valid", n.rename_labels("bands", ["n_valid"]), "scl_method"))
         if _include_n_images(cfg):
             scene_cube = cube.filter_bands(["SCL"]).band("SCL")
-            scene_cube = scene_cube.process(
-                "replace_nodata", data=scene_cube, replacement=1
-            )
-            n = temporal_aggregate(scene_cube, agg, "count")
+            n = temporal_aggregate(scene_cube, agg, "count", count_nulls=True)
             parts.append(("n_images", n.add_dimension("bands", "n_images", type="bands"), "scl_method"))
         gap_fill = temporal_cfg.get("gap_fill")
         if gap_fill is not None:

@@ -436,9 +436,9 @@ def test_build_cube_graph_contains_each_pipeline_stage(s2_config, offline_connec
         "mask_polygon",
         "aggregate_temporal_period",
         "rename_labels",
-        "replace_nodata",
         "merge_cubes",
     } <= used
+    assert "replace_nodata" not in used  # backend does not support it
     assert "apply_dimension" not in used  # no gap fill configured
     assert "aggregate_spatial_window" not in used
 
@@ -461,6 +461,24 @@ def test_build_cube_reducers_per_output(s2_config, offline_connection, grid):
     assert reducers.count("median") == 2  # NDVI, SI1
     assert reducers.count("mean") == 3  # SCL fractions
     assert reducers.count("count") == 2  # n_valid, n_images
+
+
+def test_n_images_counts_null_observations_without_replace_nodata(
+    s2_config, offline_connection, grid
+):
+    cube = build_cube(s2_config, offline_connection, grid)
+    assert "replace_nodata" not in processes(cube)
+    counts = [
+        node for node in nodes(cube, "aggregate_temporal_period")
+        if next(iter(node["arguments"]["reducer"]["process_graph"].values()))["process_id"] == "count"
+    ]
+    assert len(counts) == 2
+    flags = sorted(
+        next(iter(node["arguments"]["reducer"]["process_graph"].values())).get("arguments", {}).get("condition")
+        is True
+        for node in counts
+    )
+    assert flags == [False, True]  # n_valid: valid only; n_images: all observations
 
 
 def test_build_cube_scale_and_mask_are_optional(s2_config, offline_connection, grid):
