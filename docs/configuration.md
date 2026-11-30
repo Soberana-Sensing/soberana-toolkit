@@ -7,6 +7,7 @@ A consuming project describes its work in two kinds of YAML file:
 | `config/grids/<name>.yaml` | `grid.load_grid`, the pipeline, the verifier | CRS, pixel size, alignment |
 | `config/timelines/<name>.yaml` | `timeline.load_timeline`, the verifier | temporal period and window |
 | `config/datasets/<name>.yaml` | `openeo.s2_l2a_processing`, the verifier | source, dates, AOI, processing, outputs |
+| `config/project.yaml` | the verifier | the project's grid, timeline and dataset list |
 
 All relative paths (grids directory, AOI, output directory) are resolved against the current
 working directory, so run toolkit commands from the consuming project's root. A complete, tested
@@ -14,6 +15,33 @@ example lives in [`examples/`](../examples/); `tests/test_examples.py` builds it
 
 Never put credentials in `config/`. openEO authentication goes through the OIDC device flow at
 run time.
+
+## Project manifest
+
+`config/project.yaml` is optional. When it exists, `python -m soberana_toolkit.verify` checks it
+instead of scanning every dataset config, and the manifest decides which datasets belong to the
+project.
+
+```yaml
+name: salinization-monitor
+grid: utm28_30m
+timeline: monthly_2016_2025
+datasets:
+  - s2_l2a_monthly
+```
+
+| Key | Required | Notes |
+|-----|----------|-------|
+| `name` | yes | Project name, used in findings. |
+| `grid` | yes | Every listed dataset must name this grid. |
+| `timeline` | yes | Every listed dataset must name this timeline. |
+| `datasets` | yes | Dataset names, resolved as `config/datasets/<name>.yaml`. |
+
+Every listed dataset must name the manifest's grid and timeline, so all products share one space
+and one time axis. A dataset config in `config/datasets/` that is not listed produces a warning.
+`--dataset-config` still checks explicit files and ignores the manifest.
+
+Copy `examples/config/project.yaml` as a starting point.
 
 ## Grid file example
 

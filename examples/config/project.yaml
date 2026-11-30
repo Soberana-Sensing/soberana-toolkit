@@ -1,0 +1,7 @@
+# Project manifest: the one grid, the one timeline, and every dataset in this project.
+# Copy to config/project.yaml in a consuming project. The verifier reads it automatically.
+name: example
+grid: utm28_30m
+timeline: monthly_2024
+datasets:
+  - s2_l2a_monthly
