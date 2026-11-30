@@ -53,9 +53,10 @@ NetCDF products require `--run`.
 
 ## Generated openEO process graph
 
-This is a readable summary of the actual 112-node graph generated in the consuming project's
+This is a readable summary of the graph shape for the consuming project's
 `data/derived/s2_l2a_monthly/process_graph.json`. Repeated per-band arithmetic is grouped by
-output; the openEO node IDs are retained so the chart can be traced back to that JSON.
+output. Node ids and counts depend on the config, so the chart names the process ids rather than
+individual node numbers.
 
 ```mermaid
 flowchart TD
@@ -63,30 +64,39 @@ flowchart TD
     Load --> Spectral["filterbands1<br/>select B02, B03, B04, B05,<br/>B08, B8A, B11, B12"]
     Load --> SCLMaskInput["filterbands2<br/>select SCL"]
     Spectral --> Scale["apply1<br/>scale reflectance by 0.0001"]
-    SCLMaskInput --> Dilate["toscldilationmask1<br/>dilated SCL cloud/shadow mask"]
-    Scale --> Mask["mask1<br/>apply SCL mask"]
-    Dilate --> Mask
-    Mask --> Reproject["resamplespatial1<br/>EPSG:32628, 30 m,<br/>bilinear, upper-left"]
+    SCLMaskInput --> Dilate["toscldilationmask1<br/>dilated SCL cloud/shadow mask<br/>on the native SCL grid"]
 
-    Reproject --> Formula["Index formula branches<br/>array_element / arithmetic / reduce_dimension nodes<br/>CRSI and normalized-ratio branches also mask zero denominators"]
-    Formula --> IndexBands["add_dimension1-15<br/>SI1, SI2, SI3, CRSI, BSI, NDVI, SAVI,<br/>MSAVI2, WDVI, NDWI, MNDWI, NDMI,<br/>NDRE, SRCI, NDCI"]
-    IndexBands --> IndexMonths["aggregate_temporal_period1-15<br/>monthly median"]
+    Scale --> Formula["Index formula branches, per observation<br/>merge_cubes arithmetic on plain single-band cubes<br/>mixed-resolution operands resampled to the<br/>coarsest band in the formula (average)"]
+    Formula --> IndexMask["mask per index<br/>on its native lattice"]
+    Dilate --> IndexMask
+    IndexMask --> IndexBands["rename_labels<br/>SI1, SI2, SI3, CRSI, BSI, NDVI, SAVI,<br/>MSAVI2, WDVI, NDWI, MNDWI, NDMI,<br/>NDRE, SRCI, NDCI"]
+    IndexBands --> IndexMonths["aggregate_temporal_period<br/>monthly median at native resolution"]
+    IndexMonths --> IndexGrid["resample_spatial<br/>EPSG:32628, 30 m, bilinear, upper-left"]
 
-    Load --> SCLClasses["filterbands3<br/>SCL class indicators: water, vegetation, soil"]
-    SCLClasses --> ClassMasks["apply4-6 -> mask12-14<br/>mask class indicators with dilated SCL mask"]
+    Load --> SCLClasses["SCL class indicators: water, vegetation, soil"]
+    SCLClasses --> ClassMasks["mask class indicators<br/>with dilated SCL mask"]
     Dilate --> ClassMasks
-    ClassMasks --> ClassGrid["resamplespatial2-4<br/>30 m, nearest"]
-    ClassGrid --> ClassNames["renamelabels1-3<br/>scl_water, scl_vegetation, scl_soil"]
-    ClassNames --> ClassMonths["aggregate_temporal_period16-18<br/>monthly mean (class fractions)"]
+    ClassMasks --> ClassNames["rename_labels<br/>scl_water, scl_vegetation, scl_soil"]
+    ClassNames --> ClassMonths["aggregate_temporal_period<br/>monthly mean (class fractions)"]
+    ClassMonths --> ClassGrid["resample_spatial<br/>30 m, average"]
 
-    Reproject --> Valid["reducedimension26<br/>select first band for counting"]
-    Valid --> ValidMonths["aggregatetemporalperiod19<br/>monthly count of valid observations"]
-    ValidMonths --> ValidBand["adddimension16<br/>n_valid"]
+    Spectral --> Valid["select first role band"]
+    Dilate --> Valid
+    Valid --> ValidMask["mask at native resolution"]
+    ValidMask --> ValidMonths["aggregate_temporal_period<br/>monthly count of valid observations"]
+    ValidMonths --> ValidBand["rename_labels: n_valid"]
+    ValidBand --> ValidGrid["resample_spatial<br/>30 m, average"]
 
-    IndexMonths --> Merge["mergecubes1-18<br/>combine all index, SCL-class,<br/>and n_valid bands"]
-    ClassMonths --> Merge
-    ValidBand --> Merge
-    Merge --> Save["saveresult1<br/>save_result: NetCDF"]
+    SCLMaskInput --> SceneCount["replace_nodata -> aggregate_temporal_period<br/>monthly count of selected images"]
+    SceneCount --> SceneBand["add_dimension: n_images"]
+    SceneBand --> SceneGrid["resample_spatial<br/>30 m, average"]
+
+    IndexGrid --> Merge["merge_cubes<br/>combine all index, SCL-class,<br/>and count bands"]
+    ClassGrid --> Merge
+    ValidGrid --> Merge
+    SceneGrid --> Merge
+    Merge --> Clip["mask_polygon<br/>optional AOI clip"]
+    Clip --> Save["save_result: NetCDF"]
     Save --> Download["Script downloads the combined NetCDF"]
     Download --> Split["Local post-processing in<br/>s2_l2a_processing.py"]
     Split --> Files["One .nc per selected band<br/>e.g. NDVI.nc, scl_water.nc, n_valid.nc"]
@@ -94,7 +104,9 @@ flowchart TD
 
 The final three boxes are script-side handling after the openEO graph finishes; the splitter
 is not an openEO process node. The chart groups the graph's many arithmetic nodes rather than
-drawing each individual addition, multiplication, and division.
+drawing each individual addition, multiplication, and division. Reprojection is the last spatial
+step: indices, class fractions, and counts are composited at native resolution first, then
+resampled once onto the grid.
 
 ## `run_metadata.json` provenance
 

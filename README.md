@@ -129,15 +129,20 @@ Every invocation connects to `source.backend_url` and authenticates through OIDC
 dry build without flags.
 
 The processing order is: load the needed bands plus `SCL` → scale → dilated SCL cloud/shadow
-mask on the native grid → reproject to the grid → optional AOI clip → index formulas → temporal
-aggregation → optional gap fill → optional spatial window → save. [`FLOW.md`](FLOW.md) shows
-this as diagrams.
+mask on the native grid → index formulas per observation at native band resolution → temporal
+aggregation → optional gap fill → reproject to the grid → optional AOI clip → optional spatial
+window → save. Each index is computed at the coarsest native resolution among the bands in its
+formula, so a 20 m band is never upsampled to 10 m to invent detail. Only the composite is
+reprojected to the grid. [`FLOW.md`](FLOW.md) shows this as diagrams.
 
 Temporal composites write two count products by default:
 
 - `n_images.nc`: source observations selected for each period, before per-pixel masking.
 - `n_valid.nc`: unmasked observations that contributed at each pixel. Set
   `output.n_valid: false` to leave it out.
+
+Both counts are made at native resolution and averaged onto the grid by the final reprojection,
+so they report the mean number of observations per native pixel under each grid pixel.
 
 `run_metadata.json` records the grid name, path, and SHA-256, along with CRS, resolution,
 dates, AOI, bands, config path, generation time, and the job id after `--run`. Any output can
