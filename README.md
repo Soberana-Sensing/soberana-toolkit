@@ -2,10 +2,8 @@
 
 Reusable tooling for Soberana Sensing Earth-observation work.
 
-This is a shared library for the pieces we use more than once: openEO pipelines for Sentinel
-data, alignment checks that keep every product on a named grid, and a small browser for
-inspecting what a pipeline produced. Code tied to one site, campaign, or paper stays in the
-project that needs it, and that project imports from here.
+This is a shared library for the pieces we use more than once: openEO pipelines, alignment checks that keep every product on a named grid, and a small browser for
+inspecting what a pipeline produced. 
 
 A job generally looks like this:
 
@@ -15,20 +13,53 @@ A job generally looks like this:
 4. Verify the products sit on the grid they claim.
 5. Browse them locally.
 
-## Status
+## How the pieces connect
 
-Early but installable (as of 2026-11-29, version 0.1.0).
+```mermaid
+flowchart TD
+    subgraph Config["Consuming project configuration"]
+        DatasetConfig["config/datasets/&lt;name&gt;.yaml<br/>source, dates, AOI path, processing, indices, output bands"]
+        GridConfig["config/grids/&lt;grid&gt;.yaml<br/>CRS, resolution, alignment"]
+        AOI["data/aoi/&lt;area&gt;.geojson<br/>area of interest"]
+    end
 
-| Piece | Module | State |
-|-------|--------|-------|
-| Named grids | `soberana_toolkit.grid` | implemented |
-| NetCDF alignment verifier | `soberana_toolkit.verify` | implemented, CLI |
-| Sentinel-2 L2A pipeline | `soberana_toolkit.openeo.s2_l2a_processing` | implemented, CLI |
-| Derived-product browser | `soberana_toolkit.serve` | implemented, Streamlit |
-| Sentinel-1, cube assembly, analysis, ML | `cube/`, `analysis/`, `ml/`, `io/` | planned; the directories are placeholders |
+    subgraph Toolkit["Toolkit package"]
+        Pipeline["Processing module<br/>for example soberana_toolkit.openeo.s2_l2a_processing"]
+        GridModule["soberana_toolkit.grid<br/>load_grid()"]
+    end
 
-`archive/` holds earlier work kept on disk for reuse. It is git-ignored and not part of the
-package.
+    subgraph ProjectOutputs["Consuming project outputs"]
+        Graph["process_graph.json"]
+        Backend["openEO backend"]
+        Split["Split downloaded NetCDF<br/>into one file per output band"]
+        Outputs["data/derived/&lt;name&gt;/<br/>&lt;band&gt;.nc files"]
+        Metadata["run_metadata.json"]
+    end
+
+    subgraph Verification["Toolkit verification"]
+        Verify["soberana_toolkit.verify"]
+        Findings["CRS, pixel size, axes,<br/>and time-axis findings"]
+    end
+
+    DatasetConfig --> Pipeline
+    AOI --> Pipeline
+    GridConfig --> GridModule
+    GridModule --> Pipeline
+    Pipeline --> Graph
+    Pipeline -->|"--run"| Backend
+    Backend --> Split
+    Split --> Outputs
+    Pipeline --> Metadata
+    DatasetConfig --> Verify
+    GridModule --> Verify
+    Outputs --> Verify
+    Verify --> Findings
+```
+
+The dataset config and grid stay in the consuming project. Both feed the processing module and
+the verifier. The dataset config also tells the verifier where to find products. `process_graph.json`
+is written when the graph is built. The NetCDF products need `--run`. For the Sentinel-2 steps,
+see [`docs/s2-l2a-pipeline.md`](docs/s2-l2a-pipeline.md).
 
 ## Installation
 
@@ -44,7 +75,7 @@ and PyYAML. The `serve` extra adds Streamlit and Plotly.
 
 ## Project layout
 
-The toolkit holds code, not project data or configuration. Each consuming project keeps its own:
+Each consuming project keeps its own layout as:
 
 ```
 config/
@@ -61,7 +92,7 @@ Run toolkit commands from the project root: config, AOI, and output paths are re
 the current working directory. Large data files are not tracked. `config/` never holds
 credentials; keep secrets in the environment or a local, git-ignored file.
 
-[`examples/`](examples/) is a minimal project with one grid, one Sentinel-2 dataset, and an
+[`examples/`](examples/) is a minimal project with one grid, one Sentinel-2 config yaml, and an
 AOI. Copy it as a starting point.
 
 ## Configuration
@@ -133,7 +164,7 @@ mask on the native grid → index formulas per observation at native band resolu
 aggregation → optional gap fill → reproject to the grid → optional AOI clip → optional spatial
 window → save. Each index is computed at the coarsest native resolution among the bands in its
 formula, so a 20 m band is never upsampled to 10 m to invent detail. Only the composite is
-reprojected to the grid. [`FLOW.md`](FLOW.md) shows this as diagrams.
+reprojected to the grid. [`docs/s2-l2a-pipeline.md`](docs/s2-l2a-pipeline.md) shows the graph.
 
 Temporal composites write two count products by default:
 
