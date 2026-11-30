@@ -32,7 +32,7 @@ import yaml
 from pyproj import CRS
 
 from .grid import Grid, load_grid
-from .timeline import load_timeline
+from .timeline import Timeline, expected_period_starts, load_timeline
 
 DATASET_CONFIG_DIR = Path("config/datasets")
 TIME_NAMES = ("t", "time")
@@ -77,8 +77,8 @@ def _uniform(axis: np.ndarray) -> bool:
 
 
 def check_dataset(ds: xr.Dataset, grid: Grid, native_resolution: float | None = None,
-                  source: str = "<dataset>") -> list[Finding]:
-    """Check one open dataset against a grid."""
+                  source: str = "<dataset>", timeline: Timeline | None = None) -> list[Finding]:
+    """Check one open dataset against a grid and, when given, its timeline."""
     findings: list[Finding] = []
 
     actual_crs = ds.rio.crs
@@ -134,16 +134,39 @@ def check_dataset(ds: xr.Dataset, grid: Grid, native_resolution: float | None = 
                 findings.append(_error("time", f"{source}: time not strictly increasing or has duplicates"))
             if np.any(np.isnat(t)):
                 findings.append(_error("time", f"{source}: time coordinate contains NaT"))
+            if timeline is not None:
+                findings.extend(_check_time_axis(source, t, timeline))
 
     return findings
 
 
-def verify_file(path: str | Path, grid: Grid, native_resolution: float | None = None) -> list[Finding]:
+def _check_time_axis(source: str, times: np.ndarray, timeline: Timeline) -> list[Finding]:
+    """The time axis must be exactly the periods the timeline defines."""
+    expected = expected_period_starts(timeline)
+    if expected is None:  # period has no calendar rule we can check
+        return []
+    actual = times.astype("datetime64[D]")
+    want = np.array(expected, dtype="datetime64[D]")
+    if actual.size != want.size:
+        return [_error(
+            "timeline",
+            f"{source}: {actual.size} time steps, timeline '{timeline.name}' has {want.size}")]
+    if np.array_equal(actual, want):
+        return []
+    first = int(np.flatnonzero(actual != want)[0])
+    return [_error(
+        "timeline",
+        f"{source}: time step {first} is {actual[first]}, timeline '{timeline.name}' "
+        f"expects {want[first]}")]
+
+
+def verify_file(path: str | Path, grid: Grid, native_resolution: float | None = None,
+                timeline: Timeline | None = None) -> list[Finding]:
     path = Path(path)
     if not path.is_file():
         return [_error("file", f"{path}: not found")]
     with xr.open_dataset(path, decode_coords="all") as ds:
-        return check_dataset(ds, grid, native_resolution, source=str(path))
+        return check_dataset(ds, grid, native_resolution, source=str(path), timeline=timeline)
 
 
 def load_dataset_configs(directory: str | Path = DATASET_CONFIG_DIR) -> list[Path]:
@@ -152,7 +175,7 @@ def load_dataset_configs(directory: str | Path = DATASET_CONFIG_DIR) -> list[Pat
 
 
 def verify_path(path: str | Path, grid: Grid, native_resolution: float,
-                dataset_name: str) -> list[Finding]:
+                dataset_name: str, timeline: Timeline | None = None) -> list[Finding]:
     """Verify one NetCDF file or every top-level NetCDF in an output directory."""
     path = Path(path)
     if path.is_dir():
@@ -162,11 +185,11 @@ def verify_path(path: str | Path, grid: Grid, native_resolution: float,
         return [
             finding
             for file in files
-            for finding in verify_file(file, grid, native_resolution)
+            for finding in verify_file(file, grid, native_resolution, timeline=timeline)
         ]
     if not path.is_file():
         return [_warning("file", f"{dataset_name}: output path {path} not present yet")]
-    return verify_file(path, grid, native_resolution)
+    return verify_file(path, grid, native_resolution, timeline=timeline)
 
 
 def check_dataset_config(path: str | Path) -> list[Finding]:
@@ -199,34 +222,34 @@ def check_dataset_config(path: str | Path) -> list[Finding]:
     if native_resolution <= 0:
         return [_error("dataset_config", f"{name}: source.native_resolution must be positive")]
 
-    timeline_findings = _check_timeline(name, data)
+    timeline, timeline_findings = _check_timeline(name, data)
     if timeline_findings:
         return timeline_findings
 
     grid = load_grid(grid_name)
-    return verify_path(output_dir, grid, native_resolution, str(name))
+    return verify_path(output_dir, grid, native_resolution, str(name), timeline=timeline)
 
 
-def _check_timeline(name, data: dict) -> list[Finding]:
+def _check_timeline(name, data: dict) -> tuple[Timeline | None, list[Finding]]:
     """The dataset must name a timeline and use its period."""
     timeline_name = data.get("timeline")
     if not isinstance(timeline_name, str) or not timeline_name:
-        return [_error("dataset_config", f"{name}: missing or invalid field 'timeline'")]
+        return None, [_error("dataset_config", f"{name}: missing or invalid field 'timeline'")]
     try:
         timeline = load_timeline(timeline_name)
     except (OSError, ValueError) as error:
-        return [_error("dataset_config", f"{name}: timeline '{timeline_name}': {error}")]
+        return None, [_error("dataset_config", f"{name}: timeline '{timeline_name}': {error}")]
     processing = data.get("processing") or {}
     temporal = processing.get("temporal") if isinstance(processing, dict) else None
     aggregate = temporal.get("aggregate") if isinstance(temporal, dict) else None
     period = aggregate.get("period") if isinstance(aggregate, dict) else None
     if period != timeline.period:
-        return [_error(
+        return timeline, [_error(
             "dataset_config",
             f"{name}: temporal.aggregate.period '{period}' does not match timeline "
             f"'{timeline.name}' period '{timeline.period}'",
         )]
-    return []
+    return timeline, []
 
 
 def main(argv: list[str] | None = None) -> int:

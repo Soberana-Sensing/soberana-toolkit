@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import os
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import yaml
@@ -61,3 +61,34 @@ def load_timeline(name: str | Path, directory: str | Path | None = None) -> Time
         end=end,
         path=path,
     )
+
+
+# Period starts that openEO's aggregate_temporal_period labels with. Other periods
+# (hour, season, decade, ...) have no fixed calendar rule here and are not checked.
+CHECKED_PERIODS = {"day", "week", "dekad", "month", "year"}
+
+
+def expected_period_starts(timeline: Timeline) -> list[date] | None:
+    """Start date of every period the timeline covers, or None when the period is not checked.
+
+    The first period is the one that contains ``start``; every period starts on or before ``end``.
+    """
+    if timeline.period not in CHECKED_PERIODS:
+        return None
+    start, end = timeline.start, timeline.end
+    if timeline.period == "day":
+        return [start + timedelta(days=i) for i in range((end - start).days + 1)]
+    if timeline.period == "week":  # ISO weeks start on Monday
+        first = start - timedelta(days=start.weekday())
+        return [first + timedelta(weeks=i) for i in range(((end - first).days // 7) + 1)]
+    if timeline.period == "year":
+        return [date(y, 1, 1) for y in range(start.year, end.year + 1)]
+    if timeline.period == "month":
+        starts = (date(y, m, 1) for y in range(start.year, end.year + 1) for m in range(1, 13))
+        return [d for d in starts if start.replace(day=1) <= d <= end]
+    starts = [date(y, m, day)  # dekad: days 1, 11 and 21
+              for y in range(start.year, end.year + 1)
+              for m in range(1, 13)
+              for day in (1, 11, 21)]
+    first = max(d for d in starts if d <= start)
+    return [d for d in starts if first <= d <= end]

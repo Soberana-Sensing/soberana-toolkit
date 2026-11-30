@@ -3,7 +3,7 @@ from datetime import date
 
 import pytest
 
-from soberana_toolkit.timeline import PERIODS, load_timeline
+from soberana_toolkit.timeline import PERIODS, Timeline, expected_period_starts, load_timeline
 
 
 def write(path, text):
@@ -32,7 +32,6 @@ def test_load_timeline_by_name_uses_directory(tmp_path):
 @pytest.mark.parametrize(
     ("text", "message"),
     [
-        
         ("name: x\nperiod: month\nstart: 2024-01-01\n", "missing keys ['end']"),
         ("name: x\nperiod: fortnight\nstart: 2024-01-01\nend: 2024-02-01\n", "period 'fortnight'"),
         ("name: x\nperiod: month\nstart: 2024-02-01\nend: 2024-01-01\n", "before start"),
@@ -57,3 +56,38 @@ def test_load_timeline_missing_file_raises(tmp_path):
 
 def test_periods_match_openeo_aggregation_names():
     assert {"month", "week", "dekad", "year"} <= PERIODS
+
+
+def timeline(period, start, end):
+    return Timeline("test", period, date.fromisoformat(start), date.fromisoformat(end), None)
+
+
+def test_month_period_starts_cover_the_window():
+    starts = expected_period_starts(timeline("month", "2024-01-01", "2024-12-31"))
+    assert len(starts) == 12
+    assert starts[0] == date(2024, 1, 1)
+    assert starts[-1] == date(2024, 12, 1)
+
+
+def test_month_period_starts_snap_to_the_containing_month():
+    starts = expected_period_starts(timeline("month", "2024-01-15", "2024-03-10"))
+    assert starts == [date(2024, 1, 1), date(2024, 2, 1), date(2024, 3, 1)]
+
+
+def test_week_period_starts_align_to_monday():
+    starts = expected_period_starts(timeline("week", "2024-01-03", "2024-01-16"))
+    assert starts == [date(2024, 1, 1), date(2024, 1, 8), date(2024, 1, 15)]
+
+
+def test_dekad_period_starts_use_days_1_11_21():
+    starts = expected_period_starts(timeline("dekad", "2024-01-05", "2024-01-25"))
+    assert starts == [date(2024, 1, 1), date(2024, 1, 11), date(2024, 1, 21)]
+
+
+def test_year_period_starts():
+    starts = expected_period_starts(timeline("year", "2024-03-01", "2026-02-01"))
+    assert starts == [date(2024, 1, 1), date(2025, 1, 1), date(2026, 1, 1)]
+
+
+def test_period_without_calendar_rule_is_not_checked():
+    assert expected_period_starts(timeline("season", "2024-01-01", "2024-12-31")) is None

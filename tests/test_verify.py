@@ -9,6 +9,7 @@ import xarray as xr
 from affine import Affine
 
 from soberana_toolkit.grid import load_grid
+from soberana_toolkit.timeline import load_timeline
 from soberana_toolkit.verify import (
     Finding,
     check_dataset,
@@ -459,3 +460,41 @@ def test_module_runs_as_script(tmp_path):
     )
     assert result.returncode == 0
     assert "no dataset YAML files found" in result.stdout
+
+
+def monthly_timeline(tmp_path, period="month", start="2024-01-01", end="2024-12-31"):
+    path = tmp_path / "timeline.yaml"
+    path.write_text(f"name: test\nperiod: {period}\nstart: {start}\nend: {end}\n")
+    return load_timeline(path)
+
+
+def test_time_axis_matches_timeline(grid, tmp_path):
+    timeline = monthly_timeline(tmp_path)
+    times = np.arange("2024-01", "2025-01", dtype="datetime64[M]")
+    path = write_cube(tmp_path / "ok.nc", times=times)
+    assert levels(verify_file(path, grid, 10, timeline=timeline)) == []
+
+
+def test_time_axis_off_by_one_period_fails(grid, tmp_path):
+    timeline = monthly_timeline(tmp_path)
+    times = np.arange("2024-02", "2025-02", dtype="datetime64[M]")
+    path = write_cube(tmp_path / "shifted.nc", times=times)
+    findings = levels(verify_file(path, grid, 10, timeline=timeline))
+    assert [f.check for f in findings] == ["timeline"]
+    assert "time step 0 is 2024-02-01" in findings[0].message
+
+
+def test_time_axis_missing_period_fails(grid, tmp_path):
+    timeline = monthly_timeline(tmp_path)
+    times = np.arange("2024-01", "2024-12", dtype="datetime64[M]")
+    path = write_cube(tmp_path / "short.nc", times=times)
+    findings = levels(verify_file(path, grid, 10, timeline=timeline))
+    assert [f.check for f in findings] == ["timeline"]
+    assert "11 time steps" in findings[0].message
+
+
+def test_time_axis_skipped_for_unchecked_period(grid, tmp_path):
+    timeline = monthly_timeline(tmp_path, period="season")
+    times = np.arange("2024-02", "2025-02", dtype="datetime64[M]")
+    path = write_cube(tmp_path / "season.nc", times=times)
+    assert levels(verify_file(path, grid, 10, timeline=timeline)) == []
