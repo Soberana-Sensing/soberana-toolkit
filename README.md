@@ -183,6 +183,8 @@ Run it from the consuming project root. The browser reads existing products unde
   slider; static rasters need none.
 - **Map.** A heatmap of the selected slice, stretched to the 2nd–98th percentile, with the
   variable's description and units when the file records them.
+- **Description and formula.** The details panel shows the output description and, for
+  configured indices, the formula from `config/datasets/<dataset>.yaml`.
 - **Counts.** When sibling `n_images.nc` and `n_valid.nc` exist, you also get the month's
   source-image count and a per-pixel map of valid observations.
 - **SCL-class comparison.** When `scl_water.nc`, `scl_soil.nc`, and `scl_vegetation.nc` exist,
@@ -190,6 +192,15 @@ Run it from the consuming project root. The browser reads existing products unde
   each class in proportion to their SCL fraction rather than being assigned one hard class.
   Lines show fraction-weighted medians, which resist isolated extremes. Histograms span the
   1st–99th percentile, and outliers are folded into the outer bins.
+- **K-means clusters.** Clusters the selected date's pixels using at least two chosen
+  variables, fits on a reproducible sample, and predicts labels for all valid pixels. It shows a
+  discrete cluster map, per-cluster pixel counts, shares, and original-value medians, and writes
+  no files. The elbow estimate plots within-cluster sum of squares for k=2–10 on a sample as a
+  heuristic, not a definitive choice of k. Feature separation is a descriptive score of each
+  robust-scaled input's relative between-cluster separation, not a native or causal K-means
+  importance. The class-comparison selector switches between fraction-weighted SCL groups and
+  hard K-means assignments; K-means histograms use unweighted pixels and cover the selected date
+  only, since the model is fit to one date.
 - **Performance.** Discovery reads only NetCDF metadata. The map and histogram read one month's
   slice. The time series streams one month at a time and is cached, so moving the slider only
   recomputes the histogram.

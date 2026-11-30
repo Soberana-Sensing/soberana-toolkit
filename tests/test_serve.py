@@ -8,6 +8,7 @@ from soberana_toolkit.serve.catalog import (
     discover_products,
     find_scene_count_product,
     find_valid_count_product,
+    load_variable_formula,
     matching_count_slice,
     single_count_value,
     spatial_coordinates,
@@ -16,6 +17,7 @@ from soberana_toolkit.serve.catalog import (
 from soberana_toolkit.serve.statistics import (
     _histogram_edges,
     _weighted_median,
+    cluster_class_statistics,
     fractional_class_statistics,
 )
 
@@ -59,6 +61,20 @@ def test_discover_dataset_variables_maps_names_to_files(tmp_path):
         "BSI": dataset_dir / "BSI.nc",
         "NDVI": dataset_dir / "NDVI.nc",
     }
+
+
+def test_load_variable_formula_from_dataset_configuration(tmp_path):
+    config_dir = tmp_path / "config" / "datasets"
+    config_dir.mkdir(parents=True)
+    (config_dir / "s2_l2a_monthly.yaml").write_text(
+        "indices:\n  NDMI:\n    formula: safe_div(nir - swir1, nir + swir1)\n"
+    )
+
+    assert load_variable_formula(
+        "s2_l2a_monthly", "NDMI", config_dir
+    ) == "safe_div(nir - swir1, nir + swir1)"
+    assert load_variable_formula("s2_l2a_monthly", "scl_water", config_dir) is None
+    assert load_variable_formula("missing_dataset", "NDMI", config_dir) is None
 
 
 def test_spatial_variables_include_static_and_time_series_rasters():
@@ -167,6 +183,35 @@ def test_fractional_class_statistics_use_soft_membership_weights():
     )
     assert time_series["classes"]["scl_water"]["medians"] == [7.5, 5.0]
     assert time_series["classes"]["scl_water"]["histograms"] == [None, None]
+
+
+def test_cluster_class_statistics_use_hard_labels_without_fractional_weights():
+    coords = {"y": [1], "x": [1, 2, 3, 4]}
+    values = xr.DataArray(
+        [[0.0, 2.0, 10.0, np.nan]],
+        dims=("y", "x"),
+        coords=coords,
+        name="NDVI",
+    )
+    labels = xr.DataArray(
+        [[0, 0, 1, 1]],
+        dims=("y", "x"),
+        coords=coords,
+        name="kmeans_cluster",
+    )
+
+    stats = cluster_class_statistics(values, labels)["classes"]
+
+    assert stats[0]["support"] == 2
+    assert stats[0]["median"] == 1
+    assert stats[1]["support"] == 1
+    assert stats[1]["median"] == 10
+    assert sum(stats[0]["probability"]) == pytest.approx(1)
+    assert sum(stats[1]["probability"]) == pytest.approx(1)
+
+    misaligned = labels.assign_coords(x=[1, 2, 3, 5])
+    with pytest.raises(ValueError, match="align"):
+        cluster_class_statistics(values, misaligned)
 
 
 def test_fractional_histogram_groups_outliers_and_median_resists_them():

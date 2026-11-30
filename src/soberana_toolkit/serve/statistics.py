@@ -107,6 +107,40 @@ def fractional_class_statistics(
     }
 
 
+def cluster_class_statistics(
+    values: xr.DataArray,
+    cluster_labels: xr.DataArray,
+) -> dict:
+    """Compute unweighted, single-slice distributions for hard cluster labels."""
+    value_slice = _spatial_slice(values)
+    label_slice = _spatial_slice(cluster_labels)
+    value_aligned, label_aligned = xr.align(
+        value_slice, label_slice, join="exact", copy=False
+    )
+    value_values = np.asarray(value_aligned.values)
+    label_values = np.asarray(label_aligned.values)
+    valid = np.isfinite(value_values) & np.isfinite(label_values) & (label_values >= 0)
+    if not np.any(valid):
+        return {"classes": {}}
+
+    valid_values = value_values[valid]
+    edges = _histogram_edges(valid_values)
+    classes = {}
+    for cluster_id in np.unique(label_values[valid]).astype(int):
+        cluster_values = value_values[valid & (label_values == cluster_id)]
+        counts, _ = np.histogram(
+            np.clip(cluster_values, edges[0], edges[-1]),
+            bins=edges,
+        )
+        classes[cluster_id] = {
+            "support": int(cluster_values.size),
+            "median": float(np.median(cluster_values)),
+            "edges": edges.tolist(),
+            "probability": (counts / cluster_values.size).tolist(),
+        }
+    return {"classes": classes}
+
+
 def _time_slice(data: xr.DataArray, time_value: object) -> xr.DataArray | None:
     time_dim = next((name for name in _TIME_DIMS if name in data.dims), None)
     if time_dim is None:

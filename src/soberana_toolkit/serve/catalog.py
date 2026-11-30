@@ -4,6 +4,7 @@ from pathlib import Path
 
 import numpy as np
 import xarray as xr
+import yaml
 
 _X_COORDINATES = ("x", "lon", "longitude")
 _Y_COORDINATES = ("y", "lat", "latitude")
@@ -33,6 +34,39 @@ def discover_dataset_variables(dataset_dir: Path) -> dict[str, Path]:
                     )
                 variables[name] = path
     return variables
+
+
+def load_variable_formula(
+    dataset_name: str,
+    variable_name: str,
+    config_dir: Path = Path("config/datasets"),
+) -> str | None:
+    """Load an index formula from its consuming project's dataset configuration."""
+    config_path = config_dir / f"{dataset_name}.yaml"
+    if not config_path.is_file():
+        return None
+
+    config = yaml.safe_load(config_path.read_text()) or {}
+    if not isinstance(config, dict):
+        raise TypeError(f"{config_path}: expected a YAML mapping")
+    indices = config.get("indices") or {}
+    if not isinstance(indices, dict):
+        raise TypeError(f"{config_path}: 'indices' must be a mapping")
+    spec = indices.get(variable_name)
+    if spec is None:
+        return None
+    if not isinstance(spec, dict):
+        raise TypeError(f"{config_path}: index {variable_name!r} must be a mapping")
+    formula = spec.get("formula")
+    if formula is None:
+        return None
+    if not isinstance(formula, str):
+        raise TypeError(f"{config_path}: formula for index {variable_name!r} must be a string")
+    if not formula.strip():
+        raise ValueError(
+            f"{config_path}: formula for index {variable_name!r} must be a non-empty string"
+        )
+    return formula
 
 
 def find_valid_count_product(product: Path) -> Path | None:
