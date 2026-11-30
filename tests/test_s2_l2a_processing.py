@@ -183,11 +183,56 @@ def test_eval_formula_functions_stay_in_band_math(offline_connection, function, 
     assert process in processes(cube)
 
 
-def test_power_works_on_plain_single_band_cubes(offline_connection):
-    cube = offline_connection.load_collection("SENTINEL2_L2A", bands=["B04"])
-    red = cube.filter_bands(["B04"]).rename_labels("bands", ["value"])
-    result = eval_formula("sqrt(red ** 2 + red ** 2)", {"red": red})
-    assert "power" in processes(result)
+def plain_band_cubes(connection, **roles):
+    """Role cubes built the way build_cube builds them: plain, not band-math mode."""
+    cube = connection.load_collection("SENTINEL2_L2A", bands=list(roles.values()))
+    return {
+        role: cube.filter_bands([code]).rename_labels("bands", ["value"])
+        for role, code in roles.items()
+    }
+
+
+@pytest.mark.parametrize(
+    "formula",
+    [
+        "sqrt(red ** 2 + red ** 2)",
+        "sqrt(green ** 2 + red ** 2 + nir ** 2)",
+        "sqrt(green ** 2 + red ** 2)",
+        "safe_div(2 * nir + 1 - sqrt((2 * nir + 1) ** 2 - 8 * (nir - red)), 2)",
+        "sqrt_clip(safe_div(nir * red - green * blue, nir * red + green * blue))",
+        "1.5 * safe_div(nir - red, nir + red + 0.5)",
+        "nir - 1.0 * red",
+    ],
+)
+def test_formulas_from_example_build_on_plain_cubes(offline_connection, formula):
+    env = plain_band_cubes(offline_connection, red="B04", green="B03", blue="B02", nir="B08")
+    cube = eval_formula(formula, env)
+    assert cube.flat_graph()
+
+
+def test_power_on_plain_cube_uses_power_process(offline_connection):
+    env = plain_band_cubes(offline_connection, red="B04")
+    assert "power" in processes(eval_formula("red ** 2", env))
+
+
+def test_power_on_band_math_cube_stays_in_band_math(offline_connection):
+    env = band_cubes(offline_connection, "B04")
+    cube = eval_formula("B04 ** 2", env)
+    assert "power" in processes(cube)
+
+
+def test_power_with_constant_base_is_a_number():
+    assert eval_formula("2 ** 3", {}) == 8
+
+
+def test_build_cube_accepts_power_indices(s2_config, offline_connection, grid):
+    s2_config["indices"] = {
+        "SI2": {"formula": "sqrt(blue ** 2 + red ** 2 + nir ** 2)"},
+        "MSAVI2": {"formula": "safe_div(2 * nir + 1 - sqrt((2 * nir + 1) ** 2 - 8 * (nir - red)), 2)"},
+    }
+    s2_config["output"]["bands"] = ["SI2", "MSAVI2"]
+    cube = build_cube(s2_config, offline_connection, grid)
+    assert {"SI2", "MSAVI2"} <= added_labels(cube)
 
 
 def test_safe_div_masks_zero_denominators(offline_connection):
