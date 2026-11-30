@@ -70,6 +70,7 @@ Conventions:
 
 - [`README.md`](README.md): what the toolkit is, installation, and the commands.
 - [`docs/configuration.md`](docs/configuration.md): every grid and dataset key.
-- [`FLOW.md`](FLOW.md): how config flows through processing and verification, and a readable
-  summary of the generated openEO graph.
+- [`docs/FLOW.md`](docs/FLOW.md): how config flows through processing and verification.
+- [`docs/s2-l2a-pipeline.md`](docs/s2-l2a-pipeline.md): the Sentinel-2 graph, processing order,
+  and `run_metadata.json`.
 - [`examples/`](examples/): a minimal consuming project, kept working by tests.
