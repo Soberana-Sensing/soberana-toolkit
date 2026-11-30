@@ -5,6 +5,7 @@ A consuming project describes its work in two kinds of YAML file:
 | File | Read by | Purpose |
 |------|---------|---------|
 | `config/grids/<name>.yaml` | `grid.load_grid`, the pipeline, the verifier | CRS, pixel size, alignment |
+| `config/timelines/<name>.yaml` | `timeline.load_timeline`, the verifier | temporal period and window |
 | `config/datasets/<name>.yaml` | `openeo.s2_l2a_processing`, the verifier | source, dates, AOI, processing, outputs |
 
 All relative paths (grids directory, AOI, output directory) are resolved against the current
@@ -47,6 +48,7 @@ The complete key set for the Sentinel-2 pipeline. Keys marked *verify* are also 
 |-----|----------|-------|
 | `name` | yes | Batch job title and metadata name. The verifier falls back to the file stem. |
 | `grid` | yes (*verify*) | Name of a grid in `config/grids/`. |
+| `timeline` | yes (*verify*) | Name of a timeline in `config/timelines/`. `processing.temporal.aggregate.period` must equal the timeline's period. |
 | `source` | yes | See below. |
 | `aoi.geojson` | yes | Path to a GeoJSON geometry. It is used for `spatial_extent` and, optionally, clipping. |
 | `processing` | no | Masking, spatial, and temporal settings. |
@@ -121,6 +123,21 @@ temporal aggregation, so the composite is built at native resolution and resampl
 `average` is the default for class fractions and counts because they are continuous values once
 aggregated. A `near` reprojection would copy a single native value instead of averaging the
 native pixels under the grid pixel.
+
+## Timeline file
+
+```yaml
+# config/timelines/monthly_2024.yaml
+name: monthly_2024
+period: month          # openEO period name, same list as processing.temporal.aggregate.period
+start: 2024-01-01      # first period starts here
+end: 2024-12-31        # inclusive
+```
+
+A timeline is the only place a temporal period is set. Every dataset in a project names one
+timeline, so products share the same time steps. The verifier rejects a dataset whose
+`processing.temporal.aggregate.period` differs from its timeline. Custom `intervals` are not
+supported by timelines yet, so a dataset that uses them fails the check.
 
 ### `processing.temporal`
 

@@ -32,6 +32,7 @@ import yaml
 from pyproj import CRS
 
 from .grid import Grid, load_grid
+from .timeline import load_timeline
 
 DATASET_CONFIG_DIR = Path("config/datasets")
 TIME_NAMES = ("t", "time")
@@ -198,8 +199,34 @@ def check_dataset_config(path: str | Path) -> list[Finding]:
     if native_resolution <= 0:
         return [_error("dataset_config", f"{name}: source.native_resolution must be positive")]
 
+    timeline_findings = _check_timeline(name, data)
+    if timeline_findings:
+        return timeline_findings
+
     grid = load_grid(grid_name)
     return verify_path(output_dir, grid, native_resolution, str(name))
+
+
+def _check_timeline(name, data: dict) -> list[Finding]:
+    """The dataset must name a timeline and use its period."""
+    timeline_name = data.get("timeline")
+    if not isinstance(timeline_name, str) or not timeline_name:
+        return [_error("dataset_config", f"{name}: missing or invalid field 'timeline'")]
+    try:
+        timeline = load_timeline(timeline_name)
+    except (OSError, ValueError) as error:
+        return [_error("dataset_config", f"{name}: timeline '{timeline_name}': {error}")]
+    processing = data.get("processing") or {}
+    temporal = processing.get("temporal") if isinstance(processing, dict) else None
+    aggregate = temporal.get("aggregate") if isinstance(temporal, dict) else None
+    period = aggregate.get("period") if isinstance(aggregate, dict) else None
+    if period != timeline.period:
+        return [_error(
+            "dataset_config",
+            f"{name}: temporal.aggregate.period '{period}' does not match timeline "
+            f"'{timeline.name}' period '{timeline.period}'",
+        )]
+    return []
 
 
 def main(argv: list[str] | None = None) -> int:

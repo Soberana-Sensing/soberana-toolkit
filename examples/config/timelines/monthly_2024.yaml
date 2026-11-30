@@ -1,0 +1,5 @@
+# A named timeline: the only place a temporal period is set.
+name: monthly_2024
+period: month          # openEO period: hour | day | week | dekad | month | season | year | ...
+start: 2024-01-01      # first period starts here
+end: 2024-12-31        # inclusive
