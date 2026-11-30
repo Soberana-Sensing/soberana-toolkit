@@ -136,8 +136,15 @@ end: 2024-12-31        # inclusive
 
 A timeline is the only place a temporal period is set. Every dataset in a project names one
 timeline, so products share the same time steps. The verifier rejects a dataset whose
-`processing.temporal.aggregate.period` differs from its timeline. Custom `intervals` are not
-supported by timelines yet, so a dataset that uses them fails the check.
+`processing.temporal.aggregate.period` differs from its timeline. It also checks the time axis of
+each product: every period the timeline covers must appear once, at its period start.
+
+Checked periods are `day`, `week`, `dekad`, `month` and `year`, because they have a fixed calendar
+rule. `hour`, `season`, `tropical-season` and `decade` are not checked yet. Custom `intervals` are
+not supported by timelines either, so a dataset that uses them fails the check.
+
+Copy `examples/config/timelines/monthly_2016_2025.yaml` as a starting point for a 2016-01-01 to
+2025-12-31 monthly project, or `monthly_2024.yaml` for a single year.
 
 ### `processing.temporal`
 
