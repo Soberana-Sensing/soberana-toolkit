@@ -103,6 +103,11 @@ def eval_formula(expr: str, env: dict):
             return env[n.id]
         if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.USub):
             return ev(n.operand) * -1
+        if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Pow) and isinstance(n.right, ast.Constant):
+            base, exp = ev(n.left), n.right.value
+            if isinstance(base, (int, float)):
+                return base ** exp
+            return _unary(base, lambda c: c ** exp, lambda v: v ** exp)
         if isinstance(n, ast.BinOp) and type(n.op) in BINOPS:
             return BINOPS[type(n.op)](ev(n.left), ev(n.right))
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in FUNCS:
