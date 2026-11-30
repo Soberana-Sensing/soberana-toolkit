@@ -103,14 +103,12 @@ def matching_count_slice(
     return data.isel({time_dim: int(matches[0])}).load()
 
 
-def single_count_value(values: np.ndarray) -> float | None:
-    """Return a single finite count value; reject a spatially varying scene count."""
-    finite_values = np.unique(np.asarray(values)[np.isfinite(values)])
+def count_range(values: np.ndarray) -> tuple[float, float] | None:
+    """Return the (min, max) of the finite counts, or None when no pixel has one."""
+    finite_values = np.asarray(values)[np.isfinite(values)]
     if finite_values.size == 0:
         return None
-    if finite_values.size != 1:
-        raise ValueError("monthly source-observation count varies across pixels")
-    return float(finite_values[0])
+    return float(finite_values.min()), float(finite_values.max())
 
 
 def spatial_coordinates(data: xr.DataArray) -> tuple[str, str] | None:

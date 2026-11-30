@@ -121,3 +121,15 @@ def test_app_warns_when_class_rasters_are_missing(project):
     app = run_app()
     app.sidebar.selectbox[0].select(Path("data/derived/s2_l2a_monthly")).run()
     assert any("Missing SCL fraction rasters: Soil" in w.value for w in app.warning)
+
+
+
+def test_app_shows_scene_count_range_when_counts_vary_across_pixels(project):
+    counts = np.full((TIMES.size, Y.size, X.size), 4.0)
+    counts[0, :, :2] = 2.0
+    counts[0, :, 2:] = 5.0
+    write_monthly(project / "data" / "derived" / "s2_l2a_monthly" / "n_images.nc", "n_images", counts)
+    app = run_app()
+    app.sidebar.selectbox[0].select(Path("data/derived/s2_l2a_monthly")).run()
+    assert not app.exception
+    assert "Source images selected for 2024-01-01: 2 to 5." in [i.value for i in app.info]
