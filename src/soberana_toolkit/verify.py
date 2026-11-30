@@ -32,6 +32,7 @@ import yaml
 from pyproj import CRS
 
 from .grid import Grid, load_grid
+from .project import Project, find_manifest, load_project
 from .timeline import Timeline, expected_period_starts, load_timeline
 
 DATASET_CONFIG_DIR = Path("config/datasets")
@@ -233,6 +234,41 @@ def check_dataset_config(path: str | Path) -> list[Finding]:
     return verify_path(output_dir, grid, native_resolution, str(name), timeline=timeline)
 
 
+def check_project(
+    project: Project, config_dir: str | Path = DATASET_CONFIG_DIR
+) -> list[Finding]:
+    """Check every dataset in a project manifest, and that each one uses its grid and timeline."""
+    config_dir = Path(config_dir)
+    findings: list[Finding] = []
+    listed = set()
+    for name in project.datasets:
+        path = config_dir / f"{name}.yaml"
+        listed.add(name)
+        if not path.is_file():
+            findings.append(_error(
+                "project", f"{project.name}: dataset '{name}' not found in {config_dir}"))
+            continue
+        data = yaml.safe_load(path.read_text()) or {}
+        if not isinstance(data, dict):
+            findings.append(_error("project", f"{path}: expected a YAML mapping"))
+            continue
+        if data.get("grid") != project.grid:
+            findings.append(_error(
+                "project",
+                f"{name}: grid '{data.get('grid')}' does not match project grid '{project.grid}'"))
+        if data.get("timeline") != project.timeline:
+            findings.append(_error(
+                "project",
+                f"{name}: timeline '{data.get('timeline')}' does not match project timeline "
+                f"'{project.timeline}'"))
+        findings.extend(check_dataset_config(path))
+    for path in load_dataset_configs(config_dir):
+        if path.stem not in listed:
+            findings.append(_warning(
+                "project", f"{project.name}: {path} is not listed in the manifest"))
+    return findings
+
+
 def _check_timeline(name, data: dict) -> tuple[Timeline | None, list[Finding]]:
     """The dataset must name a timeline and use its period."""
     timeline_name = data.get("timeline")
@@ -269,6 +305,10 @@ def main(argv: list[str] | None = None) -> int:
         dest="dataset_configs",
         help="dataset YAML to check; may be supplied more than once",
     )
+    parser.add_argument(
+        "--project",
+        help="project manifest to check; defaults to config/project.yaml when present",
+    )
     parser.add_argument("--json", help="write the findings to this path")
     parser.add_argument("--strict", action="store_true", help="treat warnings as failures")
     args = parser.parse_args(argv)
@@ -285,11 +325,18 @@ def main(argv: list[str] | None = None) -> int:
     else:
         if args.grid:
             parser.error("--grid is only used when NetCDF files are given")
-        configs = args.dataset_configs or load_dataset_configs()
-        findings = [f for config in configs for f in check_dataset_config(config)]
-        if not configs:
-            print(f"no dataset YAML files found in {DATASET_CONFIG_DIR}")
-            return 0
+        project_path = Path(args.project) if args.project else find_manifest()
+        if args.dataset_configs:
+            configs = args.dataset_configs
+            findings = [f for config in configs for f in check_dataset_config(config)]
+        elif project_path is not None:
+            findings = check_project(load_project(project_path))
+        else:
+            configs = load_dataset_configs()
+            findings = [f for config in configs for f in check_dataset_config(config)]
+            if not configs:
+                print(f"no dataset YAML files found in {DATASET_CONFIG_DIR}")
+                return 0
 
     for finding in findings:
         print(finding)
