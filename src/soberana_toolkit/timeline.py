@@ -1,0 +1,63 @@
+"""Named timelines. One period and one window, loaded from ``config/timelines/``.
+
+A timeline is the only place a temporal period is set. Dataset configs name a timeline and must
+use its period, so every product in a project shares the same time steps.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+
+import yaml
+
+# openEO aggregate_temporal_period names
+PERIODS = {"hour", "day", "week", "dekad", "month", "season", "tropical-season", "year",
+           "decade", "decade-ad"}
+REQUIRED = {"name", "period", "start", "end"}
+
+
+def timelines_dir() -> Path:
+    """Directory holding timeline definitions. Override with SOBERANA_TOOLKIT_TIMELINES."""
+    return Path(os.environ.get("SOBERANA_TOOLKIT_TIMELINES", "config/timelines"))
+
+
+@dataclass(frozen=True)
+class Timeline:
+    name: str
+    period: str
+    start: date
+    end: date  # inclusive
+    path: Path
+
+    def sha256(self) -> str:
+        return hashlib.sha256(self.path.read_bytes()).hexdigest()
+
+
+def load_timeline(name: str | Path, directory: str | Path | None = None) -> Timeline:
+    path = Path(name)
+    if path.suffix not in {".yaml", ".yml"}:
+        path = Path(directory or timelines_dir()) / f"{name}.yaml"
+    if not path.is_file():
+        raise FileNotFoundError(f"timeline definition not found: {path}")
+    data = yaml.safe_load(path.read_text()) or {}
+    if not isinstance(data, dict):
+        raise TypeError(f"{path}: expected a YAML mapping")
+    missing = REQUIRED - data.keys()
+    if missing:
+        raise ValueError(f"{path}: missing keys {sorted(missing)}")
+    if data["period"] not in PERIODS:
+        raise ValueError(f"{path}: period '{data['period']}' not in {sorted(PERIODS)}")
+    start, end = date.fromisoformat(str(data["start"])), date.fromisoformat(str(data["end"]))
+    if end < start:
+        raise ValueError(f"{path}: end {end} is before start {start}")
+    return Timeline(
+        name=str(data["name"]),
+        period=str(data["period"]),
+        start=start,
+        end=end,
+        path=path,
+    )

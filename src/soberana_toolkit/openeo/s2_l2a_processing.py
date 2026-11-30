@@ -38,9 +38,9 @@ import yaml
 from openeo.internal.graph_building import PGNode
 
 from soberana_toolkit.grid import Grid, load_grid
+from soberana_toolkit.timeline import PERIODS
  
 # ---------------------------------------------------------------- allowed values (openEO spec)
-PERIODS = {"hour", "day", "week", "dekad", "month", "season", "tropical-season", "year", "decade", "decade-ad"}
 RESAMPLE_METHODS = {"near", "bilinear", "cubic", "cubicspline", "lanczos", "average", "mode",
                     "max", "min", "med", "q1", "q3", "rms", "sum"}
 REDUCERS = {"mean", "median", "min", "max", "sum", "sd", "variance", "first", "last", "count", "product"}

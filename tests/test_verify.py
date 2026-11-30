@@ -110,18 +110,45 @@ def create_dataset_config(tmp_path, grid, output_dir="data/derived/s2"):
     grid_dir = tmp_path / "config" / "grids"
     grid_dir.mkdir(parents=True)
     (grid_dir / "utm28_30m.yaml").write_text(grid.path.read_text())
+    timeline_dir = tmp_path / "config" / "timelines"
+    timeline_dir.mkdir(parents=True)
+    (timeline_dir / "monthly_test.yaml").write_text(
+        "name: monthly_test\nperiod: month\nstart: 2024-01-01\nend: 2024-12-31\n"
+    )
     config_dir = tmp_path / "config" / "datasets"
     config_dir.mkdir(parents=True)
     config_path = config_dir / "s2.yaml"
     config_path.write_text(
         "name: s2\n"
         "grid: utm28_30m\n"
+        "timeline: monthly_test\n"
         "source:\n"
         "  native_resolution: 10\n"
+        "processing:\n"
+        "  temporal:\n"
+        "    aggregate: {period: month, reducer: median}\n"
         "output:\n"
         f"  dir: {output_dir}\n"
     )
     return config_path
+
+
+def test_dataset_config_requires_timeline_with_matching_period(tmp_path, grid, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    config = create_dataset_config(tmp_path, grid)
+
+    assert "timeline" not in config.read_text().split("grid:")[0]
+    text = config.read_text()
+    config.write_text(text.replace("timeline: monthly_test\n", ""))
+    assert any("missing or invalid field 'timeline'" in f.message for f in check_dataset_config(config))
+
+    config.write_text(text.replace("period: month", "period: week"))
+    findings = check_dataset_config(config)
+    assert [f.check for f in findings] == ["dataset_config"]
+    assert "does not match timeline 'monthly_test' period 'month'" in findings[0].message
+
+    config.write_text(text.replace("timeline: monthly_test", "timeline: missing_timeline"))
+    assert "timeline 'missing_timeline'" in check_dataset_config(config)[0].message
 
 
 def test_dataset_config_checks_each_netcdf(tmp_path, grid, monkeypatch):
@@ -357,7 +384,8 @@ def test_dataset_config_with_unknown_grid_raises(tmp_path, grid, monkeypatch):
     monkeypatch.chdir(tmp_path)
     config = create_dataset_config(tmp_path, grid)
     config.write_text(
-        "name: x\ngrid: missing\nsource: {native_resolution: 10}\noutput: {dir: out}\n"
+        "name: x\ngrid: missing\ntimeline: monthly_test\nsource: {native_resolution: 10}\n"
+        "processing: {temporal: {aggregate: {period: month}}}\noutput: {dir: out}\n"
     )
     with pytest.raises(FileNotFoundError):
         check_dataset_config(config)
