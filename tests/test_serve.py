@@ -9,6 +9,7 @@ from soberana_toolkit.serve.catalog import (
     discover_products,
     find_scene_count_product,
     find_valid_count_product,
+    load_dataset_timeline,
     load_variable_formula,
     matching_count_slice,
     spatial_coordinates,
@@ -452,3 +453,35 @@ def test_histogram_edges_use_percentiles_for_large_samples():
     edges = _histogram_edges(values)
     assert edges[-1] < 2
     assert 2 <= edges.size <= 51
+
+
+def write_timeline_config(root, dataset="s2_l2a_monthly", timeline_key="monthly_2024"):
+    (root / "config" / "timelines").mkdir(parents=True)
+    (root / "config" / "timelines" / "monthly_2024.yaml").write_text(
+        "name: monthly_2024\nperiod: month\nstart: 2024-01-01\nend: 2024-12-31\n"
+    )
+    (root / "config" / "datasets").mkdir(parents=True)
+    (root / "config" / "datasets" / f"{dataset}.yaml").write_text(
+        f"name: {dataset}\ntimeline: {timeline_key}\n"
+    )
+
+
+def test_load_dataset_timeline_reads_named_timeline(tmp_path, monkeypatch):
+    write_timeline_config(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    timeline = load_dataset_timeline("s2_l2a_monthly")
+    assert timeline.period == "month"
+    assert timeline.name == "monthly_2024"
+
+
+def test_load_dataset_timeline_returns_none_without_config(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert load_dataset_timeline("absent") is None
+
+
+def test_load_dataset_timeline_returns_none_without_timeline_key(tmp_path, monkeypatch):
+    configs = tmp_path / "config" / "datasets"
+    configs.mkdir(parents=True)
+    (configs / "s2_l2a_monthly.yaml").write_text("name: s2_l2a_monthly\n")
+    monkeypatch.chdir(tmp_path)
+    assert load_dataset_timeline("s2_l2a_monthly") is None

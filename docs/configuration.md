@@ -143,6 +143,10 @@ Checked periods are `day`, `week`, `dekad`, `month` and `year`, because they hav
 rule. `hour`, `season`, `tropical-season` and `decade` are not checked yet. Custom `intervals` are
 not supported by timelines either, so a dataset that uses them fails the check.
 
+The browser reads the same timeline. Its time slider lists every period in the timeline, not only
+the periods present in the selected product. A period with no data shows a warning and an empty
+page, so switching products keeps the same date selected.
+
 Copy `examples/config/timelines/monthly_2016_2025.yaml` as a starting point for a 2016-01-01 to
 2025-12-31 monthly project, or `monthly_2024.yaml` for a single year.
 

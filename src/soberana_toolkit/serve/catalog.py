@@ -6,6 +6,8 @@ import numpy as np
 import xarray as xr
 import yaml
 
+from soberana_toolkit.timeline import Timeline, load_timeline
+
 _X_COORDINATES = ("x", "lon", "longitude")
 _Y_COORDINATES = ("y", "lat", "latitude")
 
@@ -67,6 +69,23 @@ def load_variable_formula(
             f"{config_path}: formula for index {variable_name!r} must be a non-empty string"
         )
     return formula
+
+
+def load_dataset_timeline(
+    dataset_name: str,
+    config_dir: Path = Path("config/datasets"),
+) -> Timeline | None:
+    """Load the timeline named by a dataset configuration, if it names one."""
+    config_path = config_dir / f"{dataset_name}.yaml"
+    if not config_path.is_file():
+        return None
+    config = yaml.safe_load(config_path.read_text()) or {}
+    if not isinstance(config, dict):
+        raise TypeError(f"{config_path}: expected a YAML mapping")
+    timeline_name = config.get("timeline")
+    if not isinstance(timeline_name, str) or not timeline_name:
+        return None
+    return load_timeline(timeline_name)
 
 
 def find_valid_count_product(product: Path) -> Path | None:

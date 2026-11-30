@@ -20,6 +20,7 @@ from soberana_toolkit.serve.catalog import (
     discover_datasets,
     find_scene_count_product,
     find_valid_count_product,
+    load_dataset_timeline,
     load_variable_formula,
     matching_count_slice,
     spatial_coordinates,
@@ -30,6 +31,7 @@ from soberana_toolkit.serve.statistics import (
     cluster_class_statistics,
     fractional_class_statistics,
 )
+from soberana_toolkit.timeline import expected_period_starts
 
 
 @st.cache_data(show_spinner="Calculating SCL-class statistics...")
@@ -141,24 +143,45 @@ with xr.open_dataset(selected_path, decode_coords="all") as dataset:
     time_dim = next((name for name in ("t", "time") if name in data.dims), None)
     time_label = "Static raster"
     selected_time = None
+    time_index = None
     if time_dim is not None:
         time_values = data[time_dim].values
         if len(time_values) == 0:
             st.error(f"{variable} has an empty {time_dim} dimension.")
             st.stop()
+        time_dates = time_values.astype("datetime64[D]")
         time_labels = [str(value)[:10] for value in time_values]
-        if len(time_values) == 1:
-            time_index = 0
-            st.sidebar.caption(f"Time: {time_labels[time_index]}")
+        timeline = load_dataset_timeline(selected_dataset.name)
+        periods = expected_period_starts(timeline) if timeline is not None else None
+        if periods:
+            # Slider follows the shared timeline, so gaps stay visible instead of shifting dates.
+            if len(periods) == 1:
+                chosen = periods[0]
+                st.sidebar.caption(f"Time: {chosen}")
+            else:
+                chosen = st.sidebar.select_slider("Time", options=periods, format_func=str)
+            time_label = str(chosen)
+            matches = np.flatnonzero(time_dates == np.datetime64(chosen, "D"))
+            if matches.size == 0:
+                st.warning(
+                    f"No {variable} data for {time_label}. "
+                    f"This product covers {time_labels[0]} to {time_labels[-1]}."
+                )
+                st.stop()
+            time_index = int(matches[0])
         else:
-            time_index = st.sidebar.select_slider(
-                "Time",
-                options=list(range(len(time_values))),
-                format_func=lambda index: time_labels[index],
-            )
+            if len(time_values) == 1:
+                time_index = 0
+                st.sidebar.caption(f"Time: {time_labels[time_index]}")
+            else:
+                time_index = st.sidebar.select_slider(
+                    "Time",
+                    options=list(range(len(time_values))),
+                    format_func=lambda index: time_labels[index],
+                )
+            time_label = time_labels[time_index]
         selected_time = time_values[time_index]
         data = data.isel({time_dim: time_index})
-        time_label = time_labels[time_index]
 
     count_path = find_valid_count_product(selected_path)
     scene_count_path = find_scene_count_product(selected_path)
