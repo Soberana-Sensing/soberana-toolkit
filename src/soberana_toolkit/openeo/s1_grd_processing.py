@@ -42,7 +42,7 @@ import openeo
 import yaml
 from openeo.processes import or_
 
-from soberana_toolkit.grid import Grid, load_grid
+from soberana_toolkit.grid import Grid, geojson_bbox, load_grid, snap_extent
 from soberana_toolkit.openeo.s2_l2a_processing import (
     RESAMPLE_METHODS,
     _check,
@@ -101,7 +101,7 @@ def _db_to_lin(db: float) -> float:
 
 
 # ---------------------------------------------------------------- load + backend processing
-def load_backscatter(cfg: dict, conn, geojson: dict, orbit_state: str):
+def load_backscatter(cfg: dict, conn, extent: dict, orbit_state: str):
     """Load one orbit direction and run sar_backscatter. Output is linear power plus angle/mask bands."""
     src, bs = cfg["source"], cfg["processing"]["backscatter"]
     coefficient = bs.get("coefficient", "sigma0-ellipsoid")
@@ -117,7 +117,7 @@ def load_backscatter(cfg: dict, conn, geojson: dict, orbit_state: str):
     end = (date.fromisoformat(str(src["time_end"])) + timedelta(days=1)).isoformat()
     cube = conn.load_collection(
         src["collection"],
-        spatial_extent=geojson,
+        spatial_extent=extent,
         temporal_extent=[str(src["time_start"]), end],
         bands=src.get("polarizations", ["VV", "VH"]),
         properties=properties,
@@ -176,7 +176,7 @@ def build_orbit(cfg: dict, conn, grid: Grid, geojson: dict, orbit_state: str) ->
     angle_band = ANGLE_KINDS[proc["backscatter"].get("incidence_angle", "ellipsoid")]
 
     # 1-2. load + backend backscatter processing, per-scene masks
-    sar = load_backscatter(cfg, conn, geojson, orbit_state)
+    sar = load_backscatter(cfg, conn, snap_extent(geojson_bbox(geojson), grid), orbit_state)
     prefix = coef_prefix(cfg)
     sigma0 = {f"{prefix}_{p.lower()}": masked_pol(sar, p, mask_cfg) for p in ("VV", "VH")}
     angle = masked_angle(sar, angle_band, mask_cfg) if angle_band else None
@@ -332,7 +332,7 @@ def main(path: str, run: bool, check: bool):
                     raise ValueError(f"expected one NetCDF result to split, found {len(netcdf_files)}: "
                                      f"{netcdf_files}")
                 outputs = split_netcdf_by_band(netcdf_files[0], _requested_output_bands(cfg), out_dir,
-                                               grid.crs, _output_descriptions(cfg))
+                                               grid.crs, _output_descriptions(cfg), grid.resolution)
             for output in outputs:
                 print(f"output written to {output}")
         else:

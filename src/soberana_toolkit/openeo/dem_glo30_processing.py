@@ -38,7 +38,7 @@ import yaml
 from openeo.processes import if_
 from pyproj import CRS
 
-from soberana_toolkit.grid import Grid, load_grid
+from soberana_toolkit.grid import Grid, geojson_bbox, load_grid, snap_extent
 from soberana_toolkit.openeo.s2_l2a_processing import (
     RESAMPLE_METHODS,
     _check,
@@ -66,44 +66,13 @@ SLOPE_KERNELS = {
 
 
 # ---------------------------------------------------------------- geometry helpers
-def geojson_bbox(gj: dict) -> tuple[float, float, float, float]:
-    """(west, south, east, north) of any GeoJSON object, in EPSG:4326."""
-    pts: list[tuple[float, float]] = []
-
-    def walk(o):
-        if isinstance(o, (list, tuple)):
-            if len(o) >= 2 and all(isinstance(v, (int, float)) for v in o[:2]):
-                pts.append((float(o[0]), float(o[1])))
-            else:
-                for v in o:
-                    walk(v)
-
-    def geoms(g):
-        t = g.get("type")
-        if t == "FeatureCollection":
-            for f in g["features"]:
-                geoms(f)
-        elif t == "Feature":
-            geoms(g["geometry"])
-        elif t == "GeometryCollection":
-            for sub in g["geometries"]:
-                geoms(sub)
-        else:
-            walk(g["coordinates"])
-
-    geoms(gj)
-    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
-    return min(xs), min(ys), max(xs), max(ys)
-
-
-def padded_extent(bbox, buffer_m: float) -> dict:
-    """Bounding box in EPSG:4326 grown by buffer_m (metres, spherical approximation)."""
+def padded_bbox(bbox, buffer_m: float) -> tuple[float, float, float, float]:
+    """EPSG:4326 bbox grown by buffer_m (metres, spherical approximation)."""
     west, south, east, north = bbox
     dlat = buffer_m / 111_320.0
     lat = min(max(abs(south), abs(north)), 85.0)
     dlon = buffer_m / (111_320.0 * math.cos(math.radians(lat)))
-    return {"west": west - dlon, "south": south - dlat, "east": east + dlon,
-            "north": north + dlat, "crs": "EPSG:4326"}
+    return west - dlon, south - dlat, east + dlon, north + dlat
 
 
 # ---------------------------------------------------------------- kernels
@@ -168,7 +137,9 @@ def build_cube(cfg: dict, conn, grid: Grid):
     bbox = geojson_bbox(geojson)
     cube = conn.load_collection(
         src["collection"],
-        spatial_extent=padded_extent(bbox, pad_px * res + native),
+        spatial_extent=snap_extent(
+            padded_bbox(bbox, pad_px * res + native), grid
+        ),
         bands=[src.get("band", "DEM")],
     )
     meta = getattr(cube, "metadata", None)
@@ -298,7 +269,7 @@ def main(path: str, run: bool, check: bool):
                     raise ValueError(f"expected one NetCDF result to split, found {len(netcdf_files)}: "
                                      f"{netcdf_files}")
                 outputs = split_netcdf_by_band(netcdf_files[0], list(cfg["output"]["bands"]), out_dir,
-                                               grid.crs, _output_descriptions(cfg))
+                                               grid.crs, _output_descriptions(cfg), grid.resolution)
             for output in outputs:
                 print(f"output written to {output}")
         else:

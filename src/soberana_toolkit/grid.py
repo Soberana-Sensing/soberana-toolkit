@@ -7,11 +7,14 @@ inherit the rest, so there is nothing to contradict.
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import yaml
+from pyproj import Transformer
 
 ALIGN = {"upper-left", "upper-right", "lower-left", "lower-right"}
 POLICIES = {"native_or_grid"}
@@ -87,3 +90,66 @@ def load_grid(name: str | Path, directory: str | Path | None = None) -> Grid:
         align=str(data["align"]),
         path=path,
     )
+
+
+def geojson_bbox(gj: dict) -> tuple[float, float, float, float]:
+    """(west, south, east, north) of any GeoJSON object, in EPSG:4326."""
+    pts: list[tuple[float, float]] = []
+
+    def walk(o):
+        if isinstance(o, (list, tuple)):
+            if len(o) >= 2 and all(isinstance(v, (int, float)) for v in o[:2]):
+                pts.append((float(o[0]), float(o[1])))
+            else:
+                for v in o:
+                    walk(v)
+
+    def geoms(g):
+        t = g.get("type")
+        if t == "FeatureCollection":
+            for f in g["features"]:
+                geoms(f)
+        elif t == "Feature":
+            geoms(g["geometry"])
+        elif t == "GeometryCollection":
+            for sub in g["geometries"]:
+                geoms(sub)
+        else:
+            walk(g["coordinates"])
+
+    geoms(gj)
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def snap_extent(bbox: tuple[float, float, float, float], grid: Grid) -> dict:
+    """Grid-CRS extent of an EPSG:4326 bbox, snapped outward to whole grid pixels.
+
+    Loading every product with this extent pins its pixel lattice to the grid. Without it the
+    backend anchors each output to its own source footprint and products drift by part of a pixel.
+    """
+    transformer = Transformer.from_crs("EPSG:4326", grid.crs_label, always_xy=True)
+    x0, y0, x1, y1 = transformer.transform_bounds(*bbox)
+    r = grid.resolution
+    return {
+        "west": math.floor(x0 / r) * r,
+        "south": math.floor(y0 / r) * r,
+        "east": math.ceil(x1 / r) * r,
+        "north": math.ceil(y1 / r) * r,
+        "crs": grid.crs_label,
+    }
+
+
+def snap_to_lattice(ds, resolution: float):
+    """Reindex a projected dataset onto the lattice of multiples of ``resolution``.
+
+    Pixel centres land on (k + 1/2) * resolution. Backend outputs are anchored to their own
+    footprint, so products can sit a fraction of a pixel apart. Nearest matching moves each
+    centre by at most half a pixel and makes the lattice identical across products.
+    """
+    r = resolution
+    x_lo, x_hi = float(ds.x.min()), float(ds.x.max())
+    y_lo, y_hi = float(ds.y.min()), float(ds.y.max())
+    xs = (np.arange(math.ceil(x_lo / r - 0.5), math.floor(x_hi / r - 0.5) + 1) + 0.5) * r
+    ys = (np.arange(math.ceil(y_lo / r - 0.5), math.floor(y_hi / r - 0.5) + 1) + 0.5) * r
+    return ds.reindex(x=xs, y=ys, method="nearest")
