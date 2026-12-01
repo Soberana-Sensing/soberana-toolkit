@@ -276,3 +276,18 @@ def test_app_panel_warns_when_variable_has_no_values_on_date(project):
     app.select_slider[0].set_value(date(2024, 2, 1)).run()
     assert not app.exception
     assert "No sigma0_vv_db_asc values for 2024-02-01." in [w.value for w in app.warning]
+
+
+def test_app_pixel_pair_uses_shared_pixels_when_extents_differ(project):
+    s1 = project / "data" / "derived" / "s1_grd_monthly"
+    s1.mkdir()
+    narrower = X[1:]
+    da = xr.DataArray(
+        np.random.default_rng(2).uniform(-20, -5, (TIMES.size, Y.size, narrower.size)),
+        dims=("t", "y", "x"), coords={"t": TIMES, "y": Y, "x": narrower}, name="sigma0_vv_db_asc",
+    )
+    da.to_dataset().rio.write_crs("EPSG:32628").to_netcdf(s1 / "sigma0_vv_db_asc.nc")
+    app = run_app()
+    app.selectbox(key="stat_X_product").select(Path("data/derived/s1_grd_monthly")).run()
+    assert not app.warning
+    assert app.metric[0].value == f"{Y.size * narrower.size:,}"

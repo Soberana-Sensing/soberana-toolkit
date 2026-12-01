@@ -195,18 +195,30 @@ def _unit_range(values: np.ndarray) -> np.ndarray:
     return scaled
 
 
+def _on_same_lattice(a: np.ndarray, b: np.ndarray) -> bool:
+    """True when both coordinate sets sit on one pixel lattice, possibly with different extents."""
+    if a.size < 2 or b.size < 2:
+        return a.size == b.size
+    step = abs(a[1] - a[0])
+    return bool(
+        np.allclose(((a - a[0]) / step) % 1, 0, atol=1e-6)
+        and np.allclose(((b - a[0]) / step) % 1, 0, atol=1e-6)
+    )
+
+
 def _paired_values(
     x_path: Path, x_variable: str, y_path: Path, y_variable: str, chosen: object
 ) -> tuple[np.ndarray, np.ndarray, int]:
     x = _select_slice(x_path, x_variable, chosen)
     y = _select_slice(y_path, y_variable, chosen)
-    if x.shape != y.shape or not (
-        np.array_equal(x.x.values, y.x.values) and np.array_equal(x.y.values, y.y.values)
-    ):
+    if not (_on_same_lattice(x.x.values, y.x.values) and _on_same_lattice(x.y.values, y.y.values)):
         raise ValueError(
             f"{x_variable} and {y_variable} are on different pixel grids; "
             "they cannot be compared pixel by pixel."
         )
+    x, y = xr.align(x, y, join="inner")
+    if x.size == 0:
+        raise ValueError(f"{x_variable} and {y_variable} share no pixels.")
     x_raw = np.asarray(x.values, dtype=float).ravel()
     y_raw = np.asarray(y.values, dtype=float).ravel()
     both_finite = np.isfinite(x_raw) & np.isfinite(y_raw)
