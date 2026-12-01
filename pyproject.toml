@@ -23,6 +23,9 @@ dev = [
     "pytest>=8",
     "ruff>=0.6",
 ]
+gee = [
+    "earthengine-api>=1.7",
+]
 serve = [
     "plotly>=5.20",
     "scikit-learn>=1.4",
