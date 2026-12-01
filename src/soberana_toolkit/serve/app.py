@@ -1,37 +1,33 @@
 """Streamlit browser for NetCDF products under ``data/derived``."""
 
 from contextlib import ExitStack
+from math import ceil
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import plotly.graph_objects as go
 import rioxarray  # noqa: F401
 import streamlit as st
 import xarray as xr
 
-from soberana_toolkit.ml.clustering import (
-    RasterClusterResult,
-    cluster_raster_features,
-    raster_elbow_curve,
-)
 from soberana_toolkit.serve.catalog import (
-    count_range,
     discover_dataset_variables,
     discover_datasets,
-    find_scene_count_product,
-    find_valid_count_product,
     load_dataset_timeline,
-    load_variable_formula,
     matching_count_slice,
     spatial_coordinates,
     spatial_variables,
 )
 from soberana_toolkit.serve.statistics import (
     SCL_CLASS_STYLES,
-    cluster_class_statistics,
     fractional_class_statistics,
 )
 from soberana_toolkit.timeline import expected_period_starts
+
+S2_NAME = "s2_l2a_monthly"
+S1_NAME = "s1_grd_monthly"
+PLOT_COUNTS = (1, 2, 4, 6, 8)
 
 
 @st.cache_data(show_spinner="Calculating SCL-class statistics...")
@@ -63,40 +59,223 @@ def _cached_scl_class_statistics(
         )
 
 
-def _load_clustering_features(
-    variable_names: list[str],
-    variable_files: dict[str, Path],
-    selected_time: object | None,
-) -> dict[str, xr.DataArray]:
-    features = {}
-    with ExitStack() as stack:
-        datasets = {}
-        for name in variable_names:
-            path = variable_files[name]
-            if path not in datasets:
-                datasets[path] = stack.enter_context(
-                    xr.open_dataset(path, decode_coords="all")
-                )
-            dataset = datasets[path]
-            if name not in dataset.data_vars:
-                raise ValueError(f"{path}: missing {name!r} data variable")
-            feature = dataset[name]
-            time_dim = next((dim for dim in ("t", "time") if dim in feature.dims), None)
-            if time_dim is not None:
-                if selected_time is None:
-                    raise ValueError(f"{name}: select a date before clustering")
-                matches = np.flatnonzero(feature[time_dim].values == selected_time)
-                if matches.size != 1:
-                    raise ValueError(
-                        f"{name}: expected one slice at {selected_time}, found {matches.size}"
-                    )
-                feature = feature.isel({time_dim: int(matches[0])}, drop=True)
-            features[name] = feature.load()
-    return features
+@st.cache_data(show_spinner=False)
+def _has_finite_values(path: str, variable: str, signature: tuple[int, int]) -> bool:
+    with xr.open_dataset(path, decode_coords="all") as dataset:
+        return bool(np.isfinite(dataset[variable].values).any())
+
+
+@st.cache_data(show_spinner=False)
+def _is_temporal(path: str, variable: str, signature: tuple[int, int]) -> bool:
+    with xr.open_dataset(path, decode_coords="all") as dataset:
+        return _time_dim(dataset[variable]) is not None
+
+
+def _temporal_variables(files: dict[str, Path]) -> list[str]:
+    result = []
+    for name in sorted(files):
+        stat = files[name].stat()
+        if _is_temporal(str(files[name]), name, (stat.st_mtime_ns, stat.st_size)):
+            result.append(name)
+    return result
+
+
+def _usable_variables(files: dict[str, Path]) -> list[str]:
+    """Variables with at least one finite value in any period; all-nodata ones are hidden."""
+    usable = []
+    for name in sorted(files):
+        path = files[name]
+        stat = path.stat()
+        if _has_finite_values(str(path), name, (stat.st_mtime_ns, stat.st_size)):
+            usable.append(name)
+    return usable
+
+
+def _time_dim(data: xr.DataArray) -> str | None:
+    return next((name for name in ("t", "time") if name in data.dims), None)
+
+
+def _time_index(values: np.ndarray, chosen: object) -> int:
+    days = np.asarray(values).astype("datetime64[D]")
+    matches = np.flatnonzero(days == np.datetime64(chosen, "D"))
+    if matches.size != 1:
+        raise ValueError(f"no slice for {chosen}")
+    return int(matches[0])
+
+
+def _select_slice(path: Path, variable: str, chosen: object) -> xr.DataArray:
+    with xr.open_dataset(path, decode_coords="all") as dataset:
+        if variable not in spatial_variables(dataset):
+            raise ValueError(f"{variable} is not a spatial raster")
+        data = dataset[variable]
+        axes = spatial_coordinates(data)
+        if axes is None:
+            raise ValueError(f"Could not identify spatial coordinates for {variable}.")
+        x_name, y_name = axes
+        time_dim = _time_dim(data)
+        if time_dim is not None:
+            data = data.isel(
+                {time_dim: _time_index(data[time_dim].values, chosen)}, drop=True
+            )
+        for dim in [dim for dim in data.dims if dim not in (x_name, y_name)]:
+            if data.sizes[dim] != 1:
+                raise ValueError(f"unsupported non-spatial dimension {dim!r}")
+            data = data.isel({dim: 0}, drop=True)
+        return data.transpose(y_name, x_name).load()
+
+
+def _count_slice(count_path: Path, chosen: object) -> xr.DataArray | None:
+    with xr.open_dataset(count_path, decode_coords="all") as dataset:
+        return matching_count_slice(dataset, count_path.stem, np.datetime64(chosen, "ns"))
+
+
+def _heatmap(
+    data: xr.DataArray,
+    title: str,
+    colorbar: str,
+    stretch: bool,
+) -> go.Figure:
+    x_name, y_name = data.dims[1], data.dims[0]
+    values = np.asarray(data.values)
+    zmin = zmax = None
+    if stretch and np.isfinite(values).any():
+        finite = values[np.isfinite(values)]
+        lower, upper = np.percentile(finite, (2, 98))
+        if lower == upper:
+            lower, upper = float(finite.min()), float(finite.max())
+            if lower == upper:
+                lower, upper = lower - 0.5, upper + 0.5
+        zmin, zmax = float(lower), float(upper)
+    figure = go.Figure(
+        go.Heatmap(
+            x=data[x_name].values,
+            y=data[y_name].values,
+            z=values,
+            zmin=zmin,
+            zmax=zmax,
+            colorscale="Viridis",
+            colorbar={"title": colorbar},
+            hovertemplate=f"{x_name}=%{{x}}<br>{y_name}=%{{y}}<br>%{{z}}<extra></extra>",
+        )
+    )
+    figure.update_layout(
+        title=title,
+        xaxis_title=x_name,
+        yaxis_title=y_name,
+        margin={"l": 20, "r": 20, "t": 50, "b": 20},
+    )
+    figure.update_yaxes(scaleanchor="x", scaleratio=1)
+    return figure
+
+
+def _date_options(anchor: Path) -> list:
+    timeline = load_dataset_timeline(anchor.name)
+    periods = expected_period_starts(timeline) if timeline is not None else None
+    if periods:
+        return list(periods)
+    for path in discover_dataset_variables(anchor).values():
+        with xr.open_dataset(path, decode_coords="all") as dataset:
+            for name in ("t", "time"):
+                if name in dataset.coords:
+                    return np.unique(dataset[name].values.astype("datetime64[D]")).tolist()
+    return []
+
+
+def _unit_range(values: np.ndarray) -> np.ndarray:
+    """Scale to [-1, 1] using the kept values; Tukey 1.5*IQR fence drops outliers first (NaN)."""
+    finite = values[np.isfinite(values)]
+    q1, q3 = np.percentile(finite, (25, 75))
+    fence = 1.5 * (q3 - q1)
+    keep = np.isfinite(values) & (values >= q1 - fence) & (values <= q3 + fence)
+    scaled = np.full(values.shape, np.nan)
+    kept = values[keep]
+    if kept.size:
+        lo, hi = kept.min(), kept.max()
+        scaled[keep] = 0.0 if hi == lo else 2 * (kept - lo) / (hi - lo) - 1
+    return scaled
+
+
+def _paired_values(
+    x_path: Path, x_variable: str, y_path: Path, y_variable: str, chosen: object
+) -> tuple[np.ndarray, np.ndarray, int]:
+    x = _select_slice(x_path, x_variable, chosen)
+    y = _select_slice(y_path, y_variable, chosen)
+    if x.shape != y.shape or not (
+        np.array_equal(x.x.values, y.x.values) and np.array_equal(x.y.values, y.y.values)
+    ):
+        raise ValueError(
+            f"{x_variable} and {y_variable} are on different pixel grids; "
+            "they cannot be compared pixel by pixel."
+        )
+    x_raw = np.asarray(x.values, dtype=float).ravel()
+    y_raw = np.asarray(y.values, dtype=float).ravel()
+    both_finite = np.isfinite(x_raw) & np.isfinite(y_raw)
+    x_scaled = _unit_range(x_raw)
+    y_scaled = _unit_range(y_raw)
+    keep = np.isfinite(x_scaled) & np.isfinite(y_scaled)
+    removed = int(both_finite.sum() - keep.sum())
+    return x_scaled[keep], y_scaled[keep], removed
+
+
+def _pair_statistics(x: np.ndarray, y: np.ndarray) -> dict | None:
+    if x.size < 3 or np.ptp(x) == 0 or np.ptp(y) == 0:
+        return None
+    slope, intercept = np.polyfit(x, y, 1)
+    return {
+        "n": int(x.size),
+        "pearson": float(np.corrcoef(x, y)[0, 1]),
+        "spearman": float(pd.Series(x).corr(pd.Series(y), method="spearman")),
+        "slope": float(slope),
+        "intercept": float(intercept),
+    }
+
+
+def _class_series(
+    product_path: str,
+    variable: str,
+    signature: tuple[int, int],
+    class_signatures: tuple,
+    class_name: str,
+) -> tuple[list, np.ndarray]:
+    stats = _cached_scl_class_statistics(
+        product_path, variable, signature, class_signatures,
+        time_index=None, include_histograms=False,
+    )
+    medians = [np.nan if v is None else float(v) for v in stats["classes"][class_name]["medians"]]
+    return stats["times"], np.asarray(medians, dtype=float)
+
+
+def _month_anomalies(times: list, values: np.ndarray) -> np.ndarray:
+    months = np.array([int(str(t)[5:7]) for t in times])
+    anomalies = np.full(values.shape, np.nan)
+    for month in np.unique(months):
+        index = months == month
+        finite = index & np.isfinite(values)
+        if finite.any():
+            anomalies[index] = values[index] - np.median(values[finite])
+    return anomalies
+
+
+def _lag_statistics(x: np.ndarray, y: np.ndarray, max_lag: int = 3) -> list[dict]:
+    rows = []
+    for lag in range(max_lag + 1):
+        a, b = x[: x.size - lag], y[lag:]
+        keep = np.isfinite(a) & np.isfinite(b)
+        metrics = _pair_statistics(a[keep], b[keep])
+        rows.append({
+            "X leads by (months)": lag,
+            "Months": int(keep.sum()),
+            "Pearson r": None if metrics is None else round(metrics["pearson"], 3),
+            "Spearman ρ": None if metrics is None else round(metrics["spearman"], 3),
+        })
+    return rows
+
+
+def _find(datasets: list[Path], name: str) -> Path | None:
+    return next((path for path in datasets if path.name == name), None)
 
 
 st.set_page_config(page_title="Derived data browser", layout="wide")
-st.title("Derived data browser")
 
 data_root = Path("data/derived")
 if not data_root.is_dir():
@@ -108,624 +287,412 @@ if not datasets:
     st.info(f"No NetCDF products found under {data_root}.")
     st.stop()
 
-selected_dataset = st.sidebar.selectbox(
-    "Product",
-    datasets,
-    format_func=lambda path: path.name,
-)
-variable_files = discover_dataset_variables(selected_dataset)
-if not variable_files:
-    st.error(f"No spatial variables found in {selected_dataset}.")
+anchor = _find(datasets, S2_NAME) or datasets[0]
+date_options = _date_options(anchor)
+if not date_options:
+    st.error(f"No dates found for {anchor.name}.")
     st.stop()
-variables = sorted(variable_files)
-variable = st.sidebar.selectbox("Variable", variables)
-selected_path = variable_files[variable]
-class_names = tuple(SCL_CLASS_STYLES)
-class_files = {
-    name: variable_files[name]
-    for name in class_names
-    if name in variable_files
-}
-missing_class_names = sorted(set(class_names) - class_files.keys())
 
-with xr.open_dataset(selected_path, decode_coords="all") as dataset:
-    if variable not in spatial_variables(dataset):
-        st.error(f"{selected_path}: selected variable {variable!r} is not a spatial raster.")
-        st.stop()
+with st.sidebar:
+    n_plots = st.radio("Plots", PLOT_COUNTS, horizontal=True)
+    if len(date_options) == 1:
+        chosen = date_options[0]
+        st.caption(f"Date: {chosen}")
+    else:
+        chosen = st.select_slider("Date", options=date_options, format_func=str)
 
-    data = dataset[variable]
-    axes = spatial_coordinates(data)
-    if axes is None:
-        st.error(f"Could not identify spatial coordinates for {variable}.")
-        st.stop()
-    x_name, y_name = axes
+st.title("Derived data browser")
+st.caption(f"Date: {chosen}")
 
-    time_dim = next((name for name in ("t", "time") if name in data.dims), None)
-    time_label = "Static raster"
-    selected_time = None
-    time_index = None
-    if time_dim is not None:
-        time_values = data[time_dim].values
-        if len(time_values) == 0:
-            st.error(f"{variable} has an empty {time_dim} dimension.")
-            st.stop()
-        time_dates = time_values.astype("datetime64[D]")
-        time_labels = [str(value)[:10] for value in time_values]
-        timeline = load_dataset_timeline(selected_dataset.name)
-        periods = expected_period_starts(timeline) if timeline is not None else None
-        if periods:
-            # Slider follows the shared timeline, so gaps stay visible instead of shifting dates.
-            if len(periods) == 1:
-                chosen = periods[0]
-                st.sidebar.caption(f"Time: {chosen}")
-            else:
-                chosen = st.sidebar.select_slider("Time", options=periods, format_func=str)
-            time_label = str(chosen)
-            matches = np.flatnonzero(time_dates == np.datetime64(chosen, "D"))
-            if matches.size == 0:
-                st.warning(
-                    f"No {variable} data for {time_label}. "
-                    f"This product covers {time_labels[0]} to {time_labels[-1]}."
-                )
-                st.stop()
-            time_index = int(matches[0])
-        else:
-            if len(time_values) == 1:
-                time_index = 0
-                st.sidebar.caption(f"Time: {time_labels[time_index]}")
-            else:
-                time_index = st.sidebar.select_slider(
-                    "Time",
-                    options=list(range(len(time_values))),
-                    format_func=lambda index: time_labels[index],
-                )
-            time_label = time_labels[time_index]
-        selected_time = time_values[time_index]
-        data = data.isel({time_dim: time_index})
-
-    count_path = find_valid_count_product(selected_path)
-    scene_count_path = find_scene_count_product(selected_path)
-    valid_count_data = None
-    scene_count = None
-    if count_path is not None and selected_time is not None:
-        with xr.open_dataset(count_path, decode_coords="all") as count_dataset:
-            valid_count_data = matching_count_slice(
-                count_dataset, "n_valid", selected_time
+columns = 1 if n_plots == 1 else 2
+rows = ceil(n_plots / columns)
+for row in range(rows):
+    grid = st.columns(columns)
+    for col in range(columns):
+        index = row * columns + col
+        if index >= n_plots:
+            break
+        with grid[col], st.container(border=True):
+            product = st.selectbox(
+                "Product",
+                datasets,
+                format_func=lambda path: path.name,
+                key=f"product_{index}",
             )
-    if scene_count_path is not None and selected_time is not None:
-        with xr.open_dataset(scene_count_path, decode_coords="all") as count_dataset:
-            scene_count_data = matching_count_slice(
-                count_dataset, "n_images", selected_time
+            variable_files = discover_dataset_variables(product)
+            variable_names = _usable_variables(variable_files)
+            if not variable_names:
+                st.warning(f"No variables with data found in {product.name}.")
+                continue
+            variable = st.selectbox("Variable", variable_names, key=f"variable_{index}")
+            try:
+                data = _select_slice(variable_files[variable], variable, chosen)
+            except ValueError as error:
+                st.warning(str(error))
+                continue
+            if not np.isfinite(data.values).any():
+                st.warning(f"No {variable} values for {chosen}.")
+                continue
+            units = data.attrs.get("units")
+            st.plotly_chart(
+                _heatmap(data, f"{variable} — {product.name} — {chosen}", units or variable, True),
+                width="stretch",
+                key=f"plot_{index}",
             )
-            if scene_count_data is not None:
-                scene_count = count_range(scene_count_data.values)
-    elif selected_path.name == "n_images.nc" and selected_time is not None:
-        scene_count = count_range(data.values)
 
-    extra_dims = [dim for dim in data.dims if dim not in (x_name, y_name)]
-    for dim in extra_dims:
-        if data.sizes[dim] != 1:
-            st.error(f"Cannot display {variable}: unsupported non-spatial dimension {dim!r}.")
-            st.stop()
-        data = data.isel({dim: 0}, drop=True)
+st.divider()
+st.subheader(f"Valid images per pixel · {chosen}")
+count_columns = st.columns(2)
+for column, name, label in (
+    (count_columns[0], S2_NAME, "Sentinel-2"),
+    (count_columns[1], S1_NAME, "Sentinel-1"),
+):
+    with column:
+        product = _find(datasets, name)
+        count_paths = sorted(product.glob("n_valid*.nc")) if product else []
+        if not count_paths:
+            st.info(f"No {label} valid-pixel products ({name}/n_valid*.nc) found.")
+            continue
+        shown = 0
+        for count_path in count_paths:
+            try:
+                count = _count_slice(count_path, chosen)
+            except ValueError as error:
+                st.warning(str(error))
+                continue
+            if count is None or not np.any(np.isfinite(count.values)):
+                continue
+            shown += 1
+            count = count.transpose(*spatial_coordinates(count)[::-1])
+            st.plotly_chart(
+                _heatmap(count, f"{label} {count_path.stem} — {chosen}", "Valid images", False),
+                width="stretch",
+                key=f"count_{name}_{count_path.stem}",
+            )
+        if not shown:
+            st.info(f"No {label} valid pixels for {chosen}.")
 
-    data = data.transpose(y_name, x_name).load()
-    values = np.asarray(data.values)
-    x_values = data[x_name].values
-    y_values = data[y_name].values
-    description = data.attrs.get("description") or dataset.attrs.get("description")
-    formula = data.attrs.get("formula") or load_variable_formula(
-        selected_dataset.name, variable
+st.divider()
+s2 = _find(datasets, S2_NAME)
+s2_files = discover_dataset_variables(s2) if s2 else {}
+class_files = {name: s2_files[name] for name in SCL_CLASS_STYLES if name in s2_files}
+missing_class_names = sorted(set(SCL_CLASS_STYLES) - class_files.keys())
+if s2 is None or not class_files:
+    st.info(f"SCL class fractions come from {S2_NAME}; none found.")
+else:
+    scl_product = st.selectbox(
+        "SCL statistics product",
+        datasets,
+        index=datasets.index(s2),
+        format_func=lambda path: path.name,
+        key="scl_product",
     )
-    units = data.attrs.get("units")
-    crs = dataset.rio.crs
+    scl_files = discover_dataset_variables(scl_product)
+    scl_options = [
+        name
+        for name in _usable_variables(scl_files)
+        if name not in SCL_CLASS_STYLES
+    ]
+    if not scl_options:
+        st.info(f"No variables in {scl_product.name} for SCL statistics.")
+    else:
+        scl_variable = st.selectbox("SCL statistics variable", scl_options, key="scl_variable")
+        variable_path = scl_files[scl_variable]
+        time_index = None
+        units = None
+        try:
+            with xr.open_dataset(variable_path, decode_coords="all") as dataset:
+                scl_data = dataset[scl_variable]
+                units = scl_data.attrs.get("units")
+                time_dim = _time_dim(scl_data)
+                if time_dim is not None:
+                    time_index = _time_index(scl_data[time_dim].values, chosen)
+        except ValueError as error:
+            st.warning(str(error))
+            time_dim = None
+        if time_dim is None:
+            st.info(f"{scl_variable} has no time axis; SCL comparisons need a temporal variable.")
+        elif time_index is not None:
+            st.subheader(f"{scl_variable} by SCL class · {scl_product.name}")
+            st.caption(
+                "Pixels contribute fractionally according to each monthly SCL fraction from "
+                f"{S2_NAME}—no hard class threshold. Histograms are normalized within each class; "
+                "values beyond the 1st and 99th percentiles are included in the outer bins. "
+                "Time-series lines show fraction-weighted spatial medians, which are less "
+                "sensitive to isolated outliers. Legend support is in fractional pixels."
+            )
+            if missing_class_names:
+                st.warning(
+                    "Missing SCL fraction rasters: "
+                    + ", ".join(SCL_CLASS_STYLES[name][0] for name in missing_class_names)
+                )
+            else:
+                class_signatures = tuple(
+                    (name, str(path), path.stat().st_mtime_ns, path.stat().st_size)
+                    for name, path in class_files.items()
+                )
+                product_stat = variable_path.stat()
+                statistics_args = (
+                    str(variable_path),
+                    scl_variable,
+                    (product_stat.st_mtime_ns, product_stat.st_size),
+                    class_signatures,
+                )
+                class_stats = _cached_scl_class_statistics(
+                    *statistics_args, time_index=None, include_histograms=False
+                )
+                class_histograms = _cached_scl_class_statistics(
+                    *statistics_args, time_index=time_index, include_histograms=True
+                )
+                histogram_column, series_column = st.columns(2)
+                with histogram_column:
+                    histogram = go.Figure()
+                    histogram_trace_count = 0
+                    for class_name, stats in class_stats["classes"].items():
+                        monthly_histogram = class_histograms["classes"][class_name]["histograms"][0]
+                        if monthly_histogram is None:
+                            continue
+                        edges = np.asarray(monthly_histogram["edges"])
+                        histogram.add_trace(
+                            go.Bar(
+                                x=(edges[:-1] + edges[1:]) / 2,
+                                y=monthly_histogram["probability"],
+                                width=np.diff(edges),
+                                name=(
+                                    f"{stats['label']} "
+                                    f"(support {monthly_histogram['support']:.1f} px)"
+                                ),
+                                marker_color=stats["color"],
+                                opacity=0.55,
+                                hovertemplate=(
+                                    f"{scl_variable}=%{{x}}<br>weighted probability=%{{y:.3f}}"
+                                    "<extra>%{fullData.name}</extra>"
+                                ),
+                            )
+                        )
+                        histogram_trace_count += 1
+                    if histogram_trace_count:
+                        histogram.update_layout(
+                            title=f"Distribution · {chosen}",
+                            xaxis_title=f"{scl_variable}{f' ({units})' if units else ''}",
+                            yaxis_title="Weighted probability",
+                            barmode="overlay",
+                            bargap=0,
+                            margin={"l": 20, "r": 20, "t": 50, "b": 20},
+                        )
+                        st.plotly_chart(histogram, width="stretch", key="scl_histogram")
+                    else:
+                        st.info(f"No class-weighted values are available for {chosen}.")
 
-class_stats = None
-class_histograms = None
-if time_dim is not None and class_files:
-    product_stat = selected_path.stat()
-    class_signatures = tuple(
-        (
-            name,
-            str(path),
-            path.stat().st_mtime_ns,
-            path.stat().st_size,
+                with series_column:
+                    series = go.Figure()
+                    for stats in class_stats["classes"].values():
+                        series.add_trace(
+                            go.Scatter(
+                                x=class_stats["times"],
+                                y=stats["medians"],
+                                mode="lines+markers",
+                                name=stats["label"],
+                                line={"color": stats["color"]},
+                                customdata=stats["support"],
+                                hovertemplate=(
+                                    "%{x}<br>fraction-weighted median=%{y:.4g}"
+                                    "<br>fractional pixel support=%{customdata:.1f}"
+                                    "<extra>%{fullData.name}</extra>"
+                                ),
+                            )
+                        )
+                    series.update_layout(
+                        title="Time series · fraction-weighted median",
+                        xaxis_title="Month",
+                        yaxis_title=f"{scl_variable}{f' ({units})' if units else ''}",
+                        margin={"l": 20, "r": 20, "t": 50, "b": 20},
+                    )
+                    series.update_xaxes(type="date")
+                    st.plotly_chart(series, width="stretch", key="scl_series")
+
+
+st.divider()
+st.subheader(f"Pixel pairs · {chosen}")
+pair_columns = st.columns(2)
+pair_choices = {}
+for column, side in ((pair_columns[0], "X"), (pair_columns[1], "Y")):
+    with column:
+        product = st.selectbox(
+            f"{side} product",
+            datasets,
+            format_func=lambda path: path.name,
+            key=f"stat_{side}_product",
         )
+        files = discover_dataset_variables(product)
+        names = _usable_variables(files)
+        if names:
+            variable = st.selectbox(f"{side} variable", names, key=f"stat_{side}_variable")
+            pair_choices[side] = (files[variable], variable)
+
+if len(pair_choices) == 2:
+    try:
+        x_values, y_values, removed = _paired_values(*pair_choices["X"], *pair_choices["Y"], chosen)
+    except ValueError as error:
+        st.warning(str(error))
+    else:
+        metrics = _pair_statistics(x_values, y_values)
+        x_label, y_label = pair_choices["X"][1], pair_choices["Y"][1]
+        if metrics is None:
+            st.info("Fewer than three pixels have valid values for both variables.")
+        else:
+            cols = st.columns(4)
+            cols[0].metric("Pixels", f"{metrics['n']:,}")
+            cols[1].metric(
+                "Pearson r",
+                f"{metrics['pearson']:.3f}",
+                help="Strength of a straight-line relationship between X and Y, from -1 to 1. "
+                "Sensitive to extreme values.",
+            )
+            cols[2].metric(
+                "Spearman ρ",
+                f"{metrics['spearman']:.3f}",
+                help="Strength of a consistent up-or-down relationship, from -1 to 1, based on "
+                "ranks. Does not require a straight line and is less affected by outliers.",
+            )
+            cols[3].metric("Slope (Y per X, scaled)", f"{metrics['slope']:.3f}")
+            figure = go.Figure(
+                go.Histogram2d(
+                    x=x_values,
+                    y=y_values,
+                    xbins={"start": -1, "end": 1, "size": 2 / 60},
+                    ybins={"start": -1, "end": 1, "size": 2 / 60},
+                    colorscale="Viridis",
+                    colorbar={"title": "Pixels"},
+                )
+            )
+            figure.add_trace(
+                go.Scatter(
+                    x=[-1, 1],
+                    y=[metrics["intercept"] + metrics["slope"] * v for v in (-1, 1)],
+                    mode="lines",
+                    line={"color": "red", "dash": "dash"},
+                    name="linear fit",
+                )
+            )
+            figure.update_layout(
+                title=f"{y_label} vs {x_label} · {chosen} (scaled to [-1, 1])",
+                xaxis_title=f"{x_label} (scaled)",
+                yaxis_title=f"{y_label} (scaled)",
+                margin={"l": 20, "r": 20, "t": 50, "b": 20},
+            )
+            figure.update_xaxes(range=[-1, 1])
+            figure.update_yaxes(range=[-1, 1])
+            st.plotly_chart(figure, width="stretch", key="pair_scatter")
+            st.caption(
+                "Outliers removed per variable with the 1.5 × IQR rule for this date before scaling "
+                f"each variable linearly to [-1, 1]; **{removed:,} pixels removed**. Correlations use "
+                "the cleaned, scaled values; slope is in scaled units."
+            )
+
+
+st.divider()
+st.subheader("Time series pair · AOI")
+if s2 is None or not class_files or missing_class_names:
+    st.info(f"Time series need the SCL class rasters in {S2_NAME}.")
+else:
+    class_signatures = tuple(
+        (name, str(path), path.stat().st_mtime_ns, path.stat().st_size)
         for name, path in class_files.items()
     )
-    statistics_args = (
-        str(selected_path),
-        variable,
-        (product_stat.st_mtime_ns, product_stat.st_size),
-        class_signatures,
+    class_name = st.selectbox(
+        "SCL class",
+        [name for name in SCL_CLASS_STYLES if name in class_files],
+        format_func=lambda name: SCL_CLASS_STYLES[name][0],
+        key="ts_class",
     )
-    class_stats = _cached_scl_class_statistics(
-        *statistics_args,
-        time_index=None,
-        include_histograms=False,
-    )
-    class_histograms = _cached_scl_class_statistics(
-        *statistics_args,
-        time_index=time_index,
-        include_histograms=True,
-    )
-
-dataset_key = selected_dataset.as_posix().replace("/", "_")
-with st.sidebar.expander("K-means clustering"):
-    st.caption(
-        "Cluster pixels for the selected date using the selected variables. "
-        "Choose a temporal variable above to select a date; static rasters need no date. "
-        "The model fits on a sample and predicts all valid pixels; no files are written."
-    )
-    with st.form(f"kmeans_form_{dataset_key}"):
-        cluster_variables = st.multiselect(
-            "Variables (select at least two)",
-            options=variables,
-            key=f"kmeans_variables_{dataset_key}",
-        )
-        n_clusters = st.slider(
-            "Number of clusters",
-            min_value=2,
-            max_value=10,
-            value=3,
-            key="kmeans_n_clusters",
-        )
-        action = st.selectbox(
-            "Action",
-            ("Run clustering", "Estimate k (elbow)"),
-        )
-        submit_action = st.form_submit_button("Submit")
-
-    feature_signatures = tuple(
-        (
-            name,
-            str(variable_files[name]),
-            variable_files[name].stat().st_mtime_ns,
-            variable_files[name].stat().st_size,
-        )
-        for name in cluster_variables
-    )
-    feature_signature = (
-        str(selected_dataset),
-        str(selected_time),
-        tuple(cluster_variables),
-        feature_signatures,
-    )
-    clustering_signature = (*feature_signature, n_clusters)
-    result_key = f"kmeans_result_{dataset_key}"
-    elbow_key = f"kmeans_elbow_{dataset_key}"
-    if submit_action:
-        if len(cluster_variables) < 2:
-            st.error("Select at least two variables.")
-        elif action == "Estimate k (elbow)":
-            st.session_state[elbow_key] = None
-            try:
-                with st.spinner("Estimating cluster counts..."):
-                    features = _load_clustering_features(
-                        cluster_variables, variable_files, selected_time
-                    )
-                    elbow_result = raster_elbow_curve(
-                        features,
-                        max_clusters=10,
-                        time_value=selected_time,
-                        max_fit_samples=10_000,
-                    )
-                st.session_state[elbow_key] = (feature_signature, elbow_result)
-            except (OSError, ValueError) as error:
-                st.error(f"Could not estimate cluster counts: {error}")
-        else:
-            st.session_state[result_key] = None
-            try:
-                with st.spinner("Clustering selected raster variables..."):
-                    features = _load_clustering_features(
-                        cluster_variables, variable_files, selected_time
-                    )
-                    cluster_result = cluster_raster_features(
-                        features,
-                        n_clusters,
-                        time_value=selected_time,
-                    )
-                st.session_state[result_key] = (
-                    clustering_signature,
-                    cluster_result,
-                )
-            except (OSError, ValueError) as error:
-                st.error(f"Could not cluster these variables: {error}")
-
-stored_result = st.session_state.get(result_key)
-clustering_result: RasterClusterResult | None = None
-if stored_result is not None and stored_result[0] == clustering_signature:
-    clustering_result = stored_result[1]
-stored_elbow = st.session_state.get(elbow_key)
-elbow_result = None
-if stored_elbow is not None and stored_elbow[0] == feature_signature:
-    elbow_result = stored_elbow[1]
-
-st.subheader(variable)
-st.caption(f"{selected_dataset.name} · {time_label}")
-if description or formula:
-    with st.expander("Description and formula"):
-        if description:
-            st.markdown("**Description**")
-            st.text(description)
-        if formula:
-            st.markdown("**Formula**")
-            st.code(formula, language="text")
-if scene_count_path is not None or selected_path.name == "n_images.nc":
-    if scene_count is None:
-        st.warning(f"No matching monthly source-image count found for {time_label}.")
-    else:
-        low, high = scene_count
-        counts = f"{low:g}" if low == high else f"{low:g} to {high:g}"
-        st.info(f"Source images selected for {time_label}: {counts}.")
-
-finite_values = values[np.isfinite(values)]
-if finite_values.size == 0:
-    st.warning("This raster slice contains no finite values.")
-    st.stop()
-
-lower, upper = np.percentile(finite_values, (2, 98))
-if lower == upper:
-    lower, upper = float(finite_values.min()), float(finite_values.max())
-    if lower == upper:
-        lower -= 0.5
-        upper += 0.5
-
-figure = go.Figure(
-    go.Heatmap(
-        x=x_values,
-        y=y_values,
-        z=values,
-        zmin=float(lower),
-        zmax=float(upper),
-        colorscale="Viridis",
-        colorbar={"title": units or variable},
-        hovertemplate=f"{x_name}=%{{x}}<br>{y_name}=%{{y}}<br>{variable}=%{{z}}<extra></extra>",
-    )
-)
-figure.update_layout(
-    title=f"{variable} — {time_label}",
-    xaxis_title=x_name,
-    yaxis_title=y_name,
-    margin={"l": 20, "r": 20, "t": 50, "b": 20},
-)
-figure.update_yaxes(scaleanchor="x", scaleratio=1)
-st.plotly_chart(figure, width="stretch")
-
-if elbow_result is not None:
-    st.subheader("Choosing k · elbow estimate")
-    st.caption(
-        f"Within-cluster sum of squares for k=2–{max(elbow_result.inertias)}; "
-        f"fit on {elbow_result.fit_samples:,} of {elbow_result.valid_pixels:,} valid pixels. "
-        "Look for where the curve starts to flatten. This is a heuristic, not a definitive "
-        "answer—the best k also depends on whether the clusters are useful for your analysis."
-    )
-    elbow_figure = go.Figure(
-        go.Scatter(
-            x=list(elbow_result.inertias),
-            y=list(elbow_result.inertias.values()),
-            mode="lines+markers",
-            hovertemplate="k=%{x}<br>inertia=%{y:.4g}<extra></extra>",
-        )
-    )
-    elbow_figure.update_layout(
-        xaxis_title="Number of clusters (k)",
-        yaxis_title="Within-cluster sum of squares (inertia)",
-        xaxis={"dtick": 1},
-        margin={"l": 20, "r": 20, "t": 20, "b": 20},
-    )
-    st.plotly_chart(elbow_figure, width="stretch")
-
-if clustering_result is not None:
-    st.subheader("K-means clusters")
-    if len(clustering_result.counts) < n_clusters:
-        st.warning(
-            f"Requested {n_clusters} clusters, but the data produced only "
-            f"{len(clustering_result.counts)} non-empty clusters. Try a smaller k "
-            "or different variables."
-        )
-    st.caption(
-        f"Fitted on {clustering_result.fit_samples:,} of "
-        f"{clustering_result.valid_pixels:,} valid pixels; predicted labels for all "
-        "valid pixels. Invalid pixels are left unclassified."
-    )
-    cluster_ids = sorted(clustering_result.counts)
-    palette = [
-        "#636EFA",
-        "#EF553B",
-        "#00CC96",
-        "#AB63FA",
-        "#FFA15A",
-        "#19D3F3",
-        "#FF6692",
-        "#B6E880",
-        "#FF97FF",
-        "#FECB52",
-    ]
-    display_labels = np.full(clustering_result.labels.shape, np.nan)
-    colorscale = []
-    for display_index, cluster_id in enumerate(cluster_ids):
-        display_labels[clustering_result.labels == cluster_id] = display_index
-        color = palette[display_index % len(palette)]
-        colorscale.extend(
-            [
-                [display_index / len(cluster_ids), color],
-                [(display_index + 1) / len(cluster_ids), color],
+    ts_columns = st.columns(2)
+    ts_choices = {}
+    for column, side in ((ts_columns[0], "X"), (ts_columns[1], "Y")):
+        with column:
+            product = st.selectbox(
+                f"{side} product",
+                datasets,
+                format_func=lambda path: path.name,
+                key=f"ts_{side}_product",
+            )
+            files = discover_dataset_variables(product)
+            names = [
+                name
+                for name in _usable_variables(files)
+                if name not in SCL_CLASS_STYLES and name in _temporal_variables(files)
             ]
-        )
-    cluster_figure = go.Figure(
-        go.Heatmap(
-            x=clustering_result.x,
-            y=clustering_result.y,
-            z=display_labels,
-            zmin=-0.5,
-            zmax=len(cluster_ids) - 0.5,
-            customdata=display_labels + 1,
-            colorscale=colorscale,
-            colorbar={
-                "title": "Cluster",
-                "tickvals": list(range(len(cluster_ids))),
-                "ticktext": [f"Cluster {index + 1}" for index in range(len(cluster_ids))],
-            },
-            hovertemplate=(
-                f"{x_name}=%{{x}}<br>{y_name}=%{{y}}"
-                "<br>cluster=%{customdata:.0f}<extra></extra>"
-            ),
-        )
-    )
-    cluster_figure.update_layout(
-        title=f"Pixel-wise clusters · {time_label}",
-        xaxis_title=x_name,
-        yaxis_title=y_name,
-        margin={"l": 20, "r": 20, "t": 50, "b": 20},
-    )
-    cluster_figure.update_yaxes(scaleanchor="x", scaleratio=1)
-    st.plotly_chart(cluster_figure, width="stretch")
+            if names:
+                variable = st.selectbox(f"{side} variable", names, key=f"ts_{side}_variable")
+                ts_choices[side] = (files[variable], variable)
 
-    st.subheader("Feature separation")
-    st.caption(
-        "K-means has no native feature importance. These scores show each robust-scaled "
-        "input's relative contribution to between-cluster separation in the fit sample; "
-        "they are descriptive, not causal."
-    )
-    separation = clustering_result.feature_separation
-    if sum(separation.values()) > 0:
-        ordered_separation = sorted(
-            separation.items(), key=lambda item: item[1], reverse=True
-        )
-        separation_figure = go.Figure(
-            go.Bar(
-                x=[name for name, _ in ordered_separation],
-                y=[score for _, score in ordered_separation],
-                hovertemplate="%{x}<br>relative separation=%{y:.1f}%<extra></extra>",
+    if len(ts_choices) == 2:
+        series = {}
+        for side, (path, variable) in ts_choices.items():
+            stat = path.stat()
+            times, medians = _class_series(
+                str(path), variable, (stat.st_mtime_ns, stat.st_size), class_signatures, class_name
             )
-        )
-        separation_figure.update_layout(
-            yaxis_title="Relative between-cluster separation (%)",
-            margin={"l": 20, "r": 20, "t": 20, "b": 20},
-        )
-        st.plotly_chart(separation_figure, width="stretch")
-    else:
-        st.info("The selected features show no measurable separation in the fit sample.")
-
-    summary_rows = []
-    for display_index, cluster_id in enumerate(cluster_ids, start=1):
-        count = clustering_result.counts[cluster_id]
-        summary_rows.append(
-            {
-                "Cluster": f"Cluster {display_index}",
-                "Pixels": count,
-                "Share": f"{count / clustering_result.valid_pixels:.1%}",
-                **{
-                    f"{name} median": medians[cluster_id]
-                    for name, medians in clustering_result.medians.items()
-                },
-            }
-        )
-    st.dataframe(summary_rows, hide_index=True, width="stretch")
-
-chart_grouping = None
-if time_dim is not None or clustering_result is not None:
-    st.subheader(f"{variable} by class")
-    chart_grouping = st.radio(
-        "Class grouping",
-        ("SCL classes", "K-means clusters"),
-        horizontal=True,
-        key=f"class_grouping_{dataset_key}_{variable}",
-    )
-
-if chart_grouping == "K-means clusters":
-    if clustering_result is None:
-        st.info("Run K-means for this date to see the variable grouped by cluster.")
-    else:
-        try:
-            cluster_label_data = xr.DataArray(
-                clustering_result.labels,
-                dims=(y_name, x_name),
-                coords={
-                    y_name: clustering_result.y,
-                    x_name: clustering_result.x,
-                },
-                name="kmeans_cluster",
-            )
-            cluster_stats = cluster_class_statistics(data, cluster_label_data)
-        except ValueError as error:
-            st.error(f"Cannot compare this variable with the K-means clusters: {error}")
+            series[side] = (times, medians)
+        if series["X"][0] != series["Y"][0]:
+            st.warning("X and Y do not share the same monthly timeline.")
         else:
-            if not cluster_stats["classes"]:
-                st.info("No finite pixels are shared by this variable and the clusters.")
+            times = series["X"][0]
+            x_label, y_label = ts_choices["X"][1], ts_choices["Y"][1]
+            mode = st.radio(
+                "Series",
+                ("Anomaly", "Raw"),
+                horizontal=True,
+                key="ts_mode",
+                help="Anomaly: each value minus the median of its calendar month across years. "
+                "Removes the seasonal cycle so only departures from normal are compared.",
+            )
+            x_values, y_values = series["X"][1], series["Y"][1]
+            if mode == "Anomaly":
+                x_values = _month_anomalies(times, x_values)
+                y_values = _month_anomalies(times, y_values)
+            x_scaled = _unit_range(x_values)
+            y_scaled = _unit_range(y_values)
+            keep = np.isfinite(x_scaled) & np.isfinite(y_scaled)
+            metrics = _pair_statistics(x_scaled[keep], y_scaled[keep])
+            if metrics is None:
+                st.info(
+                    "Not enough valid months to compare. Anomalies need at least two years of "
+                    "data per calendar month; try Raw."
+                )
             else:
-                st.caption(
-                    "Each valid pixel belongs to one hard K-means cluster, with no fractional "
-                    "class weights. Histograms are normalized within each cluster. No time "
-                    "series is shown because these labels were fit for this date only."
+                cols = st.columns(3)
+                cols[0].metric("Months", f"{metrics['n']:,}")
+                cols[1].metric(
+                    "Pearson r",
+                    f"{metrics['pearson']:.3f}",
+                    help="Strength of a straight-line relationship between the two monthly "
+                    "series, from -1 to 1.",
                 )
-                histogram = go.Figure()
-                cluster_colors = [
-                    "#636EFA",
-                    "#EF553B",
-                    "#00CC96",
-                    "#AB63FA",
-                    "#FFA15A",
-                    "#19D3F3",
-                    "#FF6692",
-                    "#B6E880",
-                    "#FF97FF",
-                    "#FECB52",
-                ]
-                for display_index, (cluster_id, stats) in enumerate(
-                    sorted(cluster_stats["classes"].items())
-                ):
-                    edges = np.asarray(stats["edges"])
-                    histogram.add_trace(
-                        go.Bar(
-                            x=(edges[:-1] + edges[1:]) / 2,
-                            y=stats["probability"],
-                            width=np.diff(edges),
-                            name=(
-                                f"Cluster {display_index + 1} "
-                                f"(support {stats['support']} px)"
-                            ),
-                            marker_color=cluster_colors[
-                                display_index % len(cluster_colors)
-                            ],
-                            opacity=0.55,
-                            hovertemplate=(
-                                f"{variable}=%{{x}}<br>within-cluster probability=%{{y:.3f}}"
-                                "<extra>%{fullData.name}</extra>"
-                            ),
-                        )
-                    )
-                histogram.update_layout(
-                    title=f"Distribution by K-means cluster · {time_label}",
-                    xaxis_title=f"{variable}{f' ({units})' if units else ''}",
-                    yaxis_title="Within-cluster probability",
-                    barmode="overlay",
-                    bargap=0,
-                    margin={"l": 20, "r": 20, "t": 50, "b": 20},
+                cols[2].metric(
+                    "Spearman ρ",
+                    f"{metrics['spearman']:.3f}",
+                    help="Strength of a consistent up-or-down relationship between the two "
+                    "monthly series, from -1 to 1, based on ranks.",
                 )
-                st.plotly_chart(histogram, width="stretch")
-elif chart_grouping == "SCL classes" and time_dim is None:
-    st.info("SCL comparisons need a temporal variable with an available date.")
-
-if chart_grouping == "SCL classes" and time_dim is not None:
-    st.caption(
-        "Pixels contribute fractionally according to each monthly SCL fraction—no hard "
-        "class threshold. Histograms are normalized within each class; values beyond the "
-        "1st and 99th percentiles are included in the outer bins. Time-series lines show "
-        "fraction-weighted spatial medians, which are less sensitive to isolated outliers. "
-        "Legend support is in fractional pixels."
-    )
-    if missing_class_names:
-        st.warning(
-            "Missing SCL fraction rasters: "
-            + ", ".join(SCL_CLASS_STYLES[name][0] for name in missing_class_names)
-        )
-    if class_stats is None:
-        st.info("Add SCL class-fraction rasters to this dataset to see class comparisons.")
-    else:
-        histogram_column, series_column = st.columns(2)
-        with histogram_column:
-            histogram = go.Figure()
-            histogram_trace_count = 0
-            for class_name, stats in class_stats["classes"].items():
-                monthly_histogram = class_histograms["classes"][class_name]["histograms"][0]
-                if monthly_histogram is None:
-                    continue
-                edges = np.asarray(monthly_histogram["edges"])
-                histogram.add_trace(
-                    go.Bar(
-                        x=(edges[:-1] + edges[1:]) / 2,
-                        y=monthly_histogram["probability"],
-                        width=np.diff(edges),
-                        name=(
-                            f"{stats['label']} "
-                            f"(support {monthly_histogram['support']:.1f} px)"
-                        ),
-                        marker_color=stats["color"],
-                        opacity=0.55,
-                        hovertemplate=(
-                            f"{variable}=%{{x}}<br>weighted probability=%{{y:.3f}}"
-                            "<extra>%{fullData.name}</extra>"
-                        ),
-                    )
-                )
-                histogram_trace_count += 1
-            if histogram_trace_count:
-                histogram.update_layout(
-                    title=f"Distribution · {time_label}",
-                    xaxis_title=f"{variable}{f' ({units})' if units else ''}",
-                    yaxis_title="Weighted probability",
-                    barmode="overlay",
-                    bargap=0,
-                    margin={"l": 20, "r": 20, "t": 50, "b": 20},
-                )
-                st.plotly_chart(histogram, width="stretch")
-            else:
-                st.info(f"No class-weighted values are available for {time_label}.")
-
-        with series_column:
-            series = go.Figure()
-            for stats in class_stats["classes"].values():
-                series.add_trace(
-                    go.Scatter(
-                        x=class_stats["times"],
-                        y=stats["medians"],
-                        mode="lines+markers",
-                        name=stats["label"],
-                        line={"color": stats["color"]},
-                        customdata=stats["support"],
-                        hovertemplate=(
-                            "%{x}<br>fraction-weighted median=%{y:.4g}"
-                            "<br>fractional pixel support=%{customdata:.1f}"
-                            "<extra>%{fullData.name}</extra>"
-                        ),
-                    )
-                )
-            series.update_layout(
-                title="Time series · fraction-weighted median",
-                xaxis_title="Month",
-                yaxis_title=f"{variable}{f' ({units})' if units else ''}",
+            figure = go.Figure()
+            figure.add_trace(go.Scatter(x=times, y=x_scaled, mode="lines+markers", name=f"{x_label} (scaled)"))
+            figure.add_trace(go.Scatter(x=times, y=y_scaled, mode="lines+markers", name=f"{y_label} (scaled)"))
+            figure.update_layout(
+                title=f"Fraction-weighted median · {SCL_CLASS_STYLES[class_name][0]} · {mode.lower()}",
+                yaxis_title="Scaled to [-1, 1]",
                 margin={"l": 20, "r": 20, "t": 50, "b": 20},
             )
-            series.update_xaxes(type="date")
-            st.plotly_chart(series, width="stretch")
-
-if valid_count_data is not None:
-    count_axes = spatial_coordinates(valid_count_data)
-    if count_axes is None:
-        st.warning("The valid-observation count has no identifiable spatial coordinates.")
-    else:
-        count_x, count_y = count_axes
-        count_data = valid_count_data.transpose(count_y, count_x)
-        count_values = np.asarray(count_data.values)
-        if np.any(np.isfinite(count_values)):
-            count_figure = go.Figure(
-                go.Heatmap(
-                    x=count_data[count_x].values,
-                    y=count_data[count_y].values,
-                    z=count_values,
-                    colorscale="Viridis",
-                    colorbar={"title": "Valid images"},
-                    hovertemplate=(
-                        f"{count_x}=%{{x}}<br>{count_y}=%{{y}}"
-                        "<br>valid images=%{z}<extra></extra>"
-                    ),
-                )
+            figure.update_xaxes(type="date")
+            st.plotly_chart(figure, width="stretch", key="ts_series")
+            st.markdown("**Lag correlation** · does X lead Y?")
+            st.dataframe(
+                _lag_statistics(x_scaled, y_scaled), hide_index=True, width="stretch"
             )
-            count_figure.update_layout(
-                title=f"Valid input images per pixel — {time_label}",
-                xaxis_title=count_x,
-                yaxis_title=count_y,
-                margin={"l": 20, "r": 20, "t": 50, "b": 20},
+            st.caption(
+                "Raw monthly series correlate partly because of the shared seasonal cycle; "
+                "anomalies remove it. Each month's median uses only the years with data for that "
+                "month, so anomalies are noisy on short records. Series are scaled over all "
+                "months with the same outlier rule as the date scatter."
             )
-            count_figure.update_yaxes(scaleanchor="x", scaleratio=1)
-            st.plotly_chart(count_figure, width="stretch")
-        else:
-            st.warning(f"No valid-observation counts are available for {time_label}.")
 
-with st.expander("Metadata"):
-    st.text(f"Dataset: {selected_dataset.name}")
-    st.text(f"Dimensions: {', '.join(data.dims)}")
-    st.text(f"CRS: {crs or 'not recorded'}")
-    st.text(f"Units: {units or 'not recorded'}")

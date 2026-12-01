@@ -80,60 +80,64 @@ def test_app_reports_empty_derived_directory(tmp_path, monkeypatch):
     assert "No NetCDF products found" in app.info[0].value
 
 
+def panel_plots(app):
+    return [p for p in app.get("plotly_chart") if (p.key or "").startswith("plot_")]
+
+
 def test_app_lists_datasets_and_variables(project):
     app = run_app()
-    product, variable = app.sidebar.selectbox[:2]
+    product, variable = app.selectbox[:2]
     assert [Path(option).name for option in product.options] == ["dem", "s2_l2a_monthly"]
     assert product.value.name == "dem"
     assert variable.options == ["elevation"]
-    assert app.subheader[0].value == "elevation"
-    assert "Static raster" in app.caption[0].value
+    assert len(panel_plots(app)) == 1
     assert not app.error
 
 
-def test_app_renders_temporal_product_with_counts_and_classes(project):
+def test_app_one_plot_switches_to_temporal_product(project):
     app = run_app()
-    app.sidebar.selectbox[0].select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox[0].select(Path("data/derived/s2_l2a_monthly")).run()
     assert not app.exception
-
-    variable = app.sidebar.selectbox[1]
-    assert variable.options == [
+    assert app.selectbox[1].options == [
         "NDVI", "n_images", "n_valid", "scl_soil", "scl_vegetation", "scl_water",
     ]
-    assert variable.value == "NDVI"
-    assert [s.value for s in app.subheader] == ["NDVI", "NDVI by class"]
-    assert app.radio[0].options == ["SCL classes", "K-means clusters"]
-    assert "Source images selected for 2024-01-01: 4." in [i.value for i in app.info]
+    assert app.selectbox[1].value == "NDVI"
+    assert [s.value for s in app.subheader] == [
+        "Valid images per pixel · 2024-01-01",
+        "NDVI by SCL class · s2_l2a_monthly",
+        "Pixel pairs · 2024-01-01",
+        "Time series pair · AOI",
+    ]
     assert not app.warning
     assert not app.error
 
 
-def test_app_time_slider_changes_selected_month(project):
+def test_app_plot_count_sets_grid_size(project):
     app = run_app()
-    app.sidebar.selectbox[0].select(Path("data/derived/s2_l2a_monthly")).run()
-    app.sidebar.select_slider[0].set_value(2).run()
+    app.radio[0].set_value(4).run()
     assert not app.exception
-    assert "2024-03-01" in app.caption[0].value
-    assert "Source images selected for 2024-03-01: 4." in [i.value for i in app.info]
+    products = [s for s in app.selectbox if s.key and s.key.startswith("product_")]
+    assert len(products) == 4
+    assert len(panel_plots(app)) == 4
+
+
+def test_app_bottom_row_shows_s2_and_s1_counts(project):
+    app = run_app()
+    assert "No Sentinel-1 valid-pixel products (s1_grd_monthly/n_valid*.nc) found." in [i.value for i in app.info]
+    assert "Sentinel-2 valid images" not in [p.value for p in app.warning]
+
+
+def test_app_time_slider_changes_selected_date(project):
+    app = run_app()
+    app.select_slider[0].set_value(date(2024, 3, 1)).run()
+    assert not app.exception
+    assert "Date: 2024-03-01" in [c.value for c in app.caption]
 
 
 def test_app_warns_when_class_rasters_are_missing(project):
     (project / "data" / "derived" / "s2_l2a_monthly" / "scl_soil.nc").unlink()
     app = run_app()
-    app.sidebar.selectbox[0].select(Path("data/derived/s2_l2a_monthly")).run()
     assert any("Missing SCL fraction rasters: Soil" in w.value for w in app.warning)
-
-
-
-def test_app_shows_scene_count_range_when_counts_vary_across_pixels(project):
-    counts = np.full((TIMES.size, Y.size, X.size), 4.0)
-    counts[0, :, :2] = 2.0
-    counts[0, :, 2:] = 5.0
-    write_monthly(project / "data" / "derived" / "s2_l2a_monthly" / "n_images.nc", "n_images", counts)
-    app = run_app()
-    app.sidebar.selectbox[0].select(Path("data/derived/s2_l2a_monthly")).run()
-    assert not app.exception
-    assert "Source images selected for 2024-01-01: 2 to 5." in [i.value for i in app.info]
 
 
 def write_timeline_config(root, start="2024-01-01", end="2024-12-31"):
@@ -150,32 +154,125 @@ def write_timeline_config(root, start="2024-01-01", end="2024-12-31"):
 def test_app_time_slider_follows_timeline(project):
     write_timeline_config(project)
     app = run_app()
-    app.sidebar.selectbox[0].select(Path("data/derived/s2_l2a_monthly")).run()
-    assert not app.exception
-    slider = app.sidebar.select_slider[0]
+    slider = app.select_slider[0]
     assert len(slider.options) == 12
     assert str(slider.value) == "2024-01-01"
-    assert "Source images selected for 2024-01-01: 4." in [i.value for i in app.info]
 
 
-def test_app_warns_on_timeline_period_without_product_data(project):
+def test_app_warns_on_timeline_date_without_product_data(project):
     write_timeline_config(project)
     app = run_app()
-    app.sidebar.selectbox[0].select(Path("data/derived/s2_l2a_monthly")).run()
-    app.sidebar.select_slider[0].set_value(date(2024, 4, 1)).run()
+    app.selectbox[0].select(Path("data/derived/s2_l2a_monthly")).run()
+    app.select_slider[0].set_value(date(2024, 4, 1)).run()
     assert not app.exception
-    assert app.warning[0].value == (
-        "No NDVI data for 2024-04-01. This product covers 2024-01-01 to 2024-03-01."
-    )
-    assert not app.subheader
+    assert app.warning[0].value == "no slice for 2024-04-01"
 
 
-def test_app_keeps_product_dates_when_timeline_is_unchecked_period(project):
-    write_timeline_config(project)
-    (project / "config" / "timelines" / "monthly_2024.yaml").write_text(
-        "name: monthly_2024\nperiod: season\nstart: 2024-01-01\nend: 2024-12-31\n"
-    )
+def test_app_finds_s1_orbit_valid_counts_and_flags_empty_orbit(project):
+    s1 = project / "data" / "derived" / "s1_grd_monthly"
+    s1.mkdir()
+    write_monthly(s1 / "n_valid_asc.nc", "n_valid_asc", np.full((TIMES.size, Y.size, X.size), 3.0))
+    write_monthly(s1 / "n_valid_desc.nc", "n_valid_desc", np.full((TIMES.size, Y.size, X.size), np.nan))
     app = run_app()
-    app.sidebar.selectbox[0].select(Path("data/derived/s2_l2a_monthly")).run()
+    assert "count_s1_grd_monthly_n_valid_asc" in [p.key for p in app.get("plotly_chart")]
+    assert "count_s1_grd_monthly_n_valid_desc" not in [p.key for p in app.get("plotly_chart")]
+    assert not any("n_valid_desc" in w.value for w in app.warning)
+    assert not app.error
+
+
+def test_app_reports_missing_s1_valid_counts(project):
+    app = run_app()
+    assert "No Sentinel-1 valid-pixel products (s1_grd_monthly/n_valid*.nc) found." in [
+        i.value for i in app.info
+    ]
+
+
+def test_app_scl_statistics_accept_any_product_variable(project):
+    s1 = project / "data" / "derived" / "s1_grd_monthly"
+    s1.mkdir()
+    rng = np.random.default_rng(1)
+    write_monthly(s1 / "sigma0_vv_db_asc.nc", "sigma0_vv_db_asc", rng.uniform(-20, -5, (TIMES.size, Y.size, X.size)))
+    app = run_app()
+    app.selectbox(key="scl_product").select(Path("data/derived/s1_grd_monthly")).run()
     assert not app.exception
-    assert len(app.sidebar.select_slider[0].options) == TIMES.size
+    assert app.selectbox(key="scl_variable").options == ["sigma0_vv_db_asc"]
+    assert "sigma0_vv_db_asc by SCL class · s1_grd_monthly" in [s.value for s in app.subheader]
+    assert len(app.get("plotly_chart")) >= 2
+    assert not app.warning
+
+
+def test_app_hides_variables_without_finite_values(project):
+    s1 = project / "data" / "derived" / "s1_grd_monthly"
+    s1.mkdir()
+    write_monthly(s1 / "sigma0_vv_db_asc.nc", "sigma0_vv_db_asc", np.full((TIMES.size, Y.size, X.size), -10.0))
+    write_monthly(s1 / "sigma0_vv_db_desc.nc", "sigma0_vv_db_desc", np.full((TIMES.size, Y.size, X.size), np.nan))
+    app = run_app()
+    app.selectbox(key="scl_product").select(Path("data/derived/s1_grd_monthly")).run()
+    assert app.selectbox(key="scl_variable").options == ["sigma0_vv_db_asc"]
+    app.selectbox[0].select(Path("data/derived/s1_grd_monthly")).run()
+    assert app.selectbox[1].options == ["sigma0_vv_db_asc"]
+
+
+def test_app_pixel_pair_scatter_reports_statistics(project):
+    app = run_app()
+    app.selectbox(key="stat_X_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="stat_Y_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="stat_Y_variable").select("scl_water").run()
+    assert not app.exception
+    assert not app.warning
+    labels = [m.label for m in app.metric[:4]]
+    assert labels == ["Pixels", "Pearson r", "Spearman ρ", "Slope (Y per X, scaled)"]
+    assert app.metric[0].value == f"{Y.size * X.size:,}"
+
+
+def test_app_pixel_pair_refuses_different_grids(project):
+    s1 = project / "data" / "derived" / "s1_grd_monthly"
+    s1.mkdir()
+    shifted = X + 20.0
+    da = xr.DataArray(
+        np.ones((TIMES.size, Y.size, shifted.size)), dims=("t", "y", "x"),
+        coords={"t": TIMES, "y": Y, "x": shifted}, name="sigma0_vv_db_asc",
+    )
+    da.to_dataset().rio.write_crs("EPSG:32628").to_netcdf(s1 / "sigma0_vv_db_asc.nc")
+    app = run_app()
+    app.selectbox(key="stat_X_product").select(Path("data/derived/s1_grd_monthly")).run()
+    assert any("different pixel grids" in w.value for w in app.warning)
+
+
+def test_app_aoi_time_series_pair_reports_lags(project):
+    app = run_app()
+    app.selectbox(key="ts_X_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="ts_Y_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="ts_Y_variable").select("NDVI").run()
+    assert not app.exception
+    assert not app.warning
+    assert any("Not enough valid months" in i.value for i in app.info)
+    app.radio(key="ts_mode").set_value("Raw").run()
+    labels = [m.label for m in app.metric]
+    start = labels.index("Months")
+    assert labels[start:start + 3] == ["Months", "Pearson r", "Spearman ρ"]
+    assert app.metric[start].value == str(TIMES.size)
+
+
+def test_app_aoi_series_defaults_to_anomalies_and_switches_to_raw(project):
+    app = run_app()
+    app.selectbox(key="ts_X_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="ts_Y_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="ts_Y_variable").select("NDVI").run()
+    assert app.radio(key="ts_mode").value == "Anomaly"
+    app.radio(key="ts_mode").set_value("Raw").run()
+    assert not app.exception
+    assert app.radio(key="ts_mode").value == "Raw"
+
+
+def test_app_panel_warns_when_variable_has_no_values_on_date(project):
+    s1 = project / "data" / "derived" / "s1_grd_monthly"
+    s1.mkdir()
+    values = np.ones((TIMES.size, Y.size, X.size))
+    values[1] = np.nan
+    write_monthly(s1 / "sigma0_vv_db_asc.nc", "sigma0_vv_db_asc", values)
+    app = run_app()
+    app.selectbox[0].select(Path("data/derived/s1_grd_monthly")).run()
+    app.select_slider[0].set_value(date(2024, 2, 1)).run()
+    assert not app.exception
+    assert "No sigma0_vv_db_asc values for 2024-02-01." in [w.value for w in app.warning]
