@@ -348,14 +348,15 @@ for row in range(rows):
                 st.warning(f"No {variable} values for {chosen}.")
                 continue
             units = data.attrs.get("units")
+            unit_interval = variable.startswith("wetness") or variable == "water_probability"
             st.plotly_chart(
                 _heatmap(
                     data,
                     f"{variable} — {product.name} — {chosen}",
                     units or variable,
-                    stretch=not variable.startswith("wetness"),
-                    colorscale="Blues" if variable.startswith("wetness") else "Viridis",
-                    limits=(0, 1) if variable.startswith("wetness") else None,
+                    stretch=not unit_interval,
+                    colorscale="Blues" if unit_interval else "Viridis",
+                    limits=(0, 1) if unit_interval else None,
                 ),
                 width="stretch",
                 key=f"plot_{index}",
