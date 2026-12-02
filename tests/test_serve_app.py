@@ -291,3 +291,25 @@ def test_app_pixel_pair_uses_shared_pixels_when_extents_differ(project):
     app.selectbox(key="stat_X_product").select(Path("data/derived/s1_grd_monthly")).run()
     assert not app.warning
     assert app.metric[0].value == f"{Y.size * narrower.size:,}"
+
+
+def test_netcdf_opens_wait_for_the_shared_lock(project):
+    import threading
+    import time
+
+    from soberana_toolkit.serve.catalog import NETCDF_LOCK, open_netcdf
+
+    path = project / "data" / "derived" / "dem" / "elevation.nc"
+    finished = threading.Event()
+
+    def worker():
+        with open_netcdf(path):
+            finished.set()
+
+    with NETCDF_LOCK:
+        thread = threading.Thread(target=worker)
+        thread.start()
+        time.sleep(0.3)
+        assert not finished.is_set()
+    thread.join(timeout=30)
+    assert finished.is_set()

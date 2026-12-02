@@ -1,0 +1,36 @@
+# Dynamic World (Google Earth Engine) water probability, monthly, on the example grid.
+# Needs EE_PROJECT in the environment and an Earth Engine login; see docs/earth-engine.md.
+name: dynamic_world
+group: optical
+
+grid: utm28_30m
+timeline: monthly_2016_2025
+
+aoi:
+  geojson: data/aoi/example.geojson
+
+source:
+  kind: earth-engine
+  native_resolution: 10
+  collection: GOOGLE/DYNAMICWORLD/V1
+  bands:               # Dynamic World class probabilities (0 to 1), one output file each
+    - water
+    - trees
+    - grass
+    - flooded_vegetation
+    - crops
+    - shrub_and_scrub
+    - built
+    - bare
+    - snow_and_ice
+  time_start: "2016-01-01"
+  time_end: "2025-12-31"
+  ee_project: "${EE_PROJECT}"
+
+processing:
+  temporal:
+    aggregate:
+      period: month
+
+output:
+  dir: data/derived/dynamic_world
