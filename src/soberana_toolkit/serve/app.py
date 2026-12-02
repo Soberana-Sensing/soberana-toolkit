@@ -12,6 +12,8 @@ import streamlit as st
 import xarray as xr
 
 from soberana_toolkit.serve.catalog import (
+    NETCDF_LOCK,
+    open_netcdf,
     discover_dataset_variables,
     discover_datasets,
     load_dataset_timeline,
@@ -39,7 +41,7 @@ def _cached_scl_class_statistics(
     time_index: int | None,
     include_histograms: bool,
 ) -> dict:
-    with ExitStack() as stack:
+    with NETCDF_LOCK, ExitStack() as stack:
         product = stack.enter_context(xr.open_dataset(product_path, decode_coords="all"))
         class_data = {}
         for class_name, class_path, _, _ in class_signatures:
@@ -61,13 +63,13 @@ def _cached_scl_class_statistics(
 
 @st.cache_data(show_spinner=False)
 def _has_finite_values(path: str, variable: str, signature: tuple[int, int]) -> bool:
-    with xr.open_dataset(path, decode_coords="all") as dataset:
+    with open_netcdf(path) as dataset:
         return bool(np.isfinite(dataset[variable].values).any())
 
 
 @st.cache_data(show_spinner=False)
 def _is_temporal(path: str, variable: str, signature: tuple[int, int]) -> bool:
-    with xr.open_dataset(path, decode_coords="all") as dataset:
+    with open_netcdf(path) as dataset:
         return _time_dim(dataset[variable]) is not None
 
 
@@ -104,7 +106,7 @@ def _time_index(values: np.ndarray, chosen: object) -> int:
 
 
 def _select_slice(path: Path, variable: str, chosen: object) -> xr.DataArray:
-    with xr.open_dataset(path, decode_coords="all") as dataset:
+    with open_netcdf(path) as dataset:
         if variable not in spatial_variables(dataset):
             raise ValueError(f"{variable} is not a spatial raster")
         data = dataset[variable]
@@ -125,7 +127,7 @@ def _select_slice(path: Path, variable: str, chosen: object) -> xr.DataArray:
 
 
 def _count_slice(count_path: Path, chosen: object) -> xr.DataArray | None:
-    with xr.open_dataset(count_path, decode_coords="all") as dataset:
+    with open_netcdf(count_path) as dataset:
         return matching_count_slice(dataset, count_path.stem, np.datetime64(chosen, "ns"))
 
 
@@ -176,7 +178,7 @@ def _date_options(anchor: Path) -> list:
     if periods:
         return list(periods)
     for path in discover_dataset_variables(anchor).values():
-        with xr.open_dataset(path, decode_coords="all") as dataset:
+        with open_netcdf(path) as dataset:
             for name in ("t", "time"):
                 if name in dataset.coords:
                     return np.unique(dataset[name].values.astype("datetime64[D]")).tolist()
@@ -348,7 +350,7 @@ for row in range(rows):
                 st.warning(f"No {variable} values for {chosen}.")
                 continue
             units = data.attrs.get("units")
-            unit_interval = variable.startswith("wetness") or variable == "water_probability"
+            unit_interval = variable.startswith(("wetness", "dw_"))
             st.plotly_chart(
                 _heatmap(
                     data,
@@ -429,7 +431,7 @@ else:
         time_index = None
         units = None
         try:
-            with xr.open_dataset(variable_path, decode_coords="all") as dataset:
+            with open_netcdf(variable_path) as dataset:
                 scl_data = dataset[scl_variable]
                 units = scl_data.attrs.get("units")
                 time_dim = _time_dim(scl_data)

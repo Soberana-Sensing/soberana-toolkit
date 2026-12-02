@@ -1,12 +1,26 @@
 """Discovery helpers for derived NetCDF products."""
 
+import threading
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator
 
 import numpy as np
 import xarray as xr
 import yaml
 
 from soberana_toolkit.timeline import Timeline, load_timeline
+
+# HDF5 is not thread-safe: concurrent opens from Streamlit's rerun threads segfault.
+NETCDF_LOCK = threading.RLock()
+
+@contextmanager
+def open_netcdf(path: Path | str) -> Iterator[xr.Dataset]:
+    """Open a NetCDF file while holding the process-wide lock. Read data before leaving the block."""
+    with NETCDF_LOCK:
+        with xr.open_dataset(path, decode_coords="all") as dataset:
+            yield dataset
+
 
 _X_COORDINATES = ("x", "lon", "longitude")
 _Y_COORDINATES = ("y", "lat", "latitude")
@@ -28,7 +42,7 @@ def discover_dataset_variables(dataset_dir: Path) -> dict[str, Path]:
     """Map spatial variable names in one dataset directory to their NetCDF files."""
     variables: dict[str, Path] = {}
     for path in sorted(dataset_dir.glob("*.nc")):
-        with xr.open_dataset(path, decode_coords="all") as dataset:
+        with open_netcdf(path) as dataset:
             for name in spatial_variables(dataset):
                 if name in variables and variables[name] != path:
                     raise ValueError(
