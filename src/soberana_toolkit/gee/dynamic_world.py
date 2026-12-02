@@ -1,6 +1,6 @@
-"""Dynamic World water probability and valid-observation counts, monthly, on the project grid.
+"""Dynamic World class probabilities and valid-observation counts, monthly, on the project grid.
 
-Each month is reduced in Earth Engine (mean of the water probability, count of scenes) and
+Each month is reduced in Earth Engine (mean of each class probability, count of scenes) and
 read back with an explicit affine grid, so pixels land exactly on the project lattice.
 
 Run from the project root:
@@ -25,9 +25,13 @@ import yaml
 from soberana_toolkit.grid import geojson_bbox, load_grid, snap_extent
 from soberana_toolkit.openeo.s2_l2a_processing import get_aoi
 
-PROB_BAND = "water"
-PROB_OUT = "water_probability"
+DEFAULT_BANDS = ("water",)
+ALL_PROBABILITY_BANDS = (
+    "water", "trees", "grass", "flooded_vegetation", "crops",
+    "shrub_and_scrub", "built", "bare", "snow_and_ice",
+)
 COUNT_OUT = "n_valid"
+PREFIX = "dw_"
 
 
 def _env_value(value: str, key: str) -> str:
@@ -51,9 +55,13 @@ def load_config(path: Path) -> dict:
     output_dir = (cfg.get("output") or {}).get("dir")
     if not output_dir:
         raise KeyError(f"{path}: output.dir is required")
+    bands = list(src.get("bands") or DEFAULT_BANDS)
+    unknown = [band for band in bands if band not in ALL_PROBABILITY_BANDS]
+    if unknown:
+        raise ValueError(f"{path}: source.bands has unknown Dynamic World bands {unknown}")
     return {
         "collection": src["collection"],
-        "band": src.get("band", PROB_BAND),
+        "bands": bands,
         "time_start": src["time_start"],
         "time_end": src["time_end"],
         "ee_project": _env_value(str(src["ee_project"]), "source.ee_project"),
@@ -70,8 +78,7 @@ def month_starts(start: str, end: str) -> list[date]:
     current = first
     while current <= last:
         months.append(current)
-        year, month = (current.year + current.month // 12, current.month % 12 + 1)
-        current = date(year, month, 1)
+        current = next_month(current)
     return months
 
 
@@ -98,23 +105,25 @@ def pixel_centres(grid_info: dict, extent: dict, resolution: float) -> tuple[np.
     return x, y
 
 
-def monthly_image(ee, collection: str, band: str, month: date, bbox_geometry, grid_info: dict, crs: str):
+def monthly_image(ee, collection: str, bands: list[str], month: date, geometry, grid_info: dict,
+                  crs: str):
     coll = (
         ee.ImageCollection(collection)
-        .filterBounds(bbox_geometry)
+        .filterBounds(geometry)
         .filterDate(month.isoformat(), next_month(month).isoformat())
-        .select(band)
+        .select(bands)
     )
-    prob = coll.mean().rename(PROB_OUT)
-    count = coll.count().rename(COUNT_OUT)
-    return ee.Image.cat([prob, count]).reproject(
+    means = coll.mean()
+    count = coll.select(bands[0]).count().rename(COUNT_OUT)
+    image = ee.Image.cat([means, count]).reproject(
         crs=crs,
         crsTransform=[grid_info["scale"], 0, grid_info["translate_x"], 0,
                       -grid_info["scale"], grid_info["translate_y"]],
-    ), coll.size()
+    )
+    return image, coll.size()
 
 
-def fetch_month(ee, image, grid_info: dict, crs: str) -> dict:
+def fetch_month(ee, image, grid_info: dict, crs: str, names: list[str]) -> dict:
     request = {
         "expression": image,
         "fileFormat": "NUMPY_NDARRAY",
@@ -130,33 +139,29 @@ def fetch_month(ee, image, grid_info: dict, crs: str) -> dict:
         },
     }
     arr = ee.data.computePixels(request)
-    return {name: np.asarray(arr[name], dtype=float)[::-1] for name in (PROB_OUT, COUNT_OUT)}
+    return {name: np.asarray(arr[name], dtype=float)[::-1] for name in names}
 
 
-def assemble(months: list[date], frames: list[dict], x: np.ndarray, y: np.ndarray, crs) -> xr.Dataset:
+def assemble(months: list[date], frames: list[dict], bands: list[str], x: np.ndarray,
+             y: np.ndarray, crs) -> xr.Dataset:
     t = np.array([np.datetime64(m.isoformat(), "ns") for m in months])
-    prob = np.stack([f[PROB_OUT] for f in frames])
     count = np.stack([f[COUNT_OUT] for f in frames])
     empty = ~(count > 0)
-    prob = np.where(empty, np.nan, prob)
-    count = np.where(empty, 0.0, count)
-    ds = xr.Dataset(
-        {
-            PROB_OUT: (("t", "y", "x"), prob, {
-                "long_name": "monthly mean Dynamic World water probability",
-                "units": "1",
-                "description": "Monthly mean of the Dynamic World water class probability "
-                "(0 to 1) over Sentinel-2 scenes in the month. NaN where no scene was valid.",
-            }),
-            COUNT_OUT: (("t", "y", "x"), count.astype("float32"), {
-                "long_name": "valid Dynamic World scenes per month",
-                "units": "1",
-                "description": "Number of Dynamic World scenes with a valid water probability "
-                "in the month.",
-            }),
-        },
-        coords={"t": t, "y": y, "x": x},
-    )
+    variables = {}
+    for band in bands:
+        prob = np.stack([f[band] for f in frames])
+        variables[PREFIX + band] = (("t", "y", "x"), np.where(empty, np.nan, prob), {
+            "long_name": f"monthly mean Dynamic World {band} probability",
+            "units": "1",
+            "description": f"Monthly mean of the Dynamic World {band} class probability (0 to 1) "
+            "over Sentinel-2 scenes in the month. NaN where no scene was valid.",
+        })
+    variables[COUNT_OUT] = (("t", "y", "x"), np.where(empty, 0.0, count).astype("float32"), {
+        "long_name": "valid Dynamic World scenes per month",
+        "units": "1",
+        "description": "Number of Dynamic World scenes with a valid class probability in the month.",
+    })
+    ds = xr.Dataset(variables, coords={"t": t, "y": y, "x": x})
     return ds.rio.write_crs(crs, grid_mapping_name="crs")
 
 
@@ -166,38 +171,38 @@ def build(cfg: dict, ee, config_dir: Path = Path("config/grids")) -> dict[str, P
     extent = snap_extent(geojson_bbox(geometry), grid)
     info = lattice(extent, grid.resolution)
     x, y = pixel_centres(info, extent, grid.resolution)
-    bbox_geometry = (
+    ee_geometry = (
         ee.FeatureCollection(geometry).geometry()
         if geometry.get("type") == "FeatureCollection"
         else ee.Geometry(geometry.get("geometry", geometry))
     )
+    bands = cfg["bands"]
     months = month_starts(cfg["time_start"], cfg["time_end"])
+    names = bands + [COUNT_OUT]
 
     frames, empty_months = [], 0
     for month in months:
-        image, size = monthly_image(ee, cfg["collection"], cfg["band"], month, bbox_geometry,
-                                    info, grid.crs_label)
+        image, size = monthly_image(ee, cfg["collection"], bands, month, ee_geometry, info,
+                                    grid.crs_label)
         if size.getInfo() == 0:
             empty_months += 1
-            frames.append({PROB_OUT: np.zeros((info["height"], info["width"])),
-                           COUNT_OUT: np.zeros((info["height"], info["width"]))})
+            frames.append({name: np.zeros((info["height"], info["width"])) for name in names})
             continue
-        frames.append(fetch_month(ee, image, info, grid.crs_label))
+        frames.append(fetch_month(ee, image, info, grid.crs_label, names))
     if empty_months == len(months):
         raise ValueError(f"{cfg['collection']} has no scenes for the AOI in the requested window")
 
-    ds = assemble(months, frames, x, y, grid.crs_label)
+    ds = assemble(months, frames, bands, x, y, grid.crs_label)
     out_dir = Path(cfg["output_dir"])
     out_dir.mkdir(parents=True, exist_ok=True)
     written = {}
-    for variable in (PROB_OUT, COUNT_OUT):
+    for variable in ds.data_vars:
         path = out_dir / f"{variable}.nc"
-        single = ds[[variable]].assign_attrs(
+        ds[[variable]].assign_attrs(
             source=cfg["collection"],
             source_window=f"{months[0].isoformat()} to {months[-1].isoformat()} (monthly; "
             f"{empty_months} months with no scenes left empty)",
-        )
-        single.to_netcdf(path)
+        ).to_netcdf(path)
         written[variable] = path
     return written
 

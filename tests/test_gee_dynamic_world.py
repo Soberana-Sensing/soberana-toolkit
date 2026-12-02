@@ -5,7 +5,6 @@ import pytest
 
 from soberana_toolkit.gee.dynamic_world import (
     COUNT_OUT,
-    PROB_OUT,
     assemble,
     lattice,
     load_config,
@@ -39,15 +38,40 @@ def test_assemble_masks_months_without_scenes():
     y = np.array([1425375.0, 1425405.0])
     months = [date(2016, 1, 1), date(2016, 2, 1)]
     frames = [
-        {PROB_OUT: np.full((2, 2), 0.7), COUNT_OUT: np.full((2, 2), 4.0)},
-        {PROB_OUT: np.zeros((2, 2)), COUNT_OUT: np.zeros((2, 2))},
+        {"water": np.full((2, 2), 0.7), "trees": np.full((2, 2), 0.2), COUNT_OUT: np.full((2, 2), 4.0)},
+        {"water": np.zeros((2, 2)), "trees": np.zeros((2, 2)), COUNT_OUT: np.zeros((2, 2))},
     ]
-    ds = assemble(months, frames, x, y, "EPSG:32628")
+    ds = assemble(months, frames, ["water", "trees"], x, y, "EPSG:32628")
     assert ds.sizes == {"t": 2, "y": 2, "x": 2}
-    assert np.allclose(ds[PROB_OUT].values[0], 0.7)
-    assert np.isnan(ds[PROB_OUT].values[1]).all()
+    assert np.allclose(ds["dw_water"].values[0], 0.7)
+    assert np.allclose(ds["dw_trees"].values[0], 0.2)
+    assert np.isnan(ds["dw_water"].values[1]).all()
+    assert np.isnan(ds["dw_trees"].values[1]).all()
     assert np.all(ds[COUNT_OUT].values[1] == 0)
     assert ds.rio.crs.to_string() == "EPSG:32628"
+
+
+def test_load_config_reads_several_bands(tmp_path):
+    path = tmp_path / "dw.yaml"
+    path.write_text(
+        "grid: utm28_30m\naoi: {geojson: a.geojson}\n"
+        "source: {collection: C, bands: [water, trees], time_start: '2016-01-01',"
+        " time_end: '2016-12-31', ee_project: '1'}\n"
+        "output: {dir: d}\n"
+    )
+    assert load_config(path)["bands"] == ["water", "trees"]
+
+
+def test_load_config_rejects_unknown_band(tmp_path):
+    path = tmp_path / "dw.yaml"
+    path.write_text(
+        "grid: utm28_30m\naoi: {geojson: a.geojson}\n"
+        "source: {collection: C, bands: [lake], time_start: '2016-01-01',"
+        " time_end: '2016-12-31', ee_project: '1'}\n"
+        "output: {dir: d}\n"
+    )
+    with pytest.raises(ValueError, match="lake"):
+        load_config(path)
 
 
 def test_load_config_reads_nested_layout(tmp_path):

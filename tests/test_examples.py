@@ -74,4 +74,5 @@ def test_example_earth_engine_config_loads_without_credentials(example_project, 
     cfg = load_config(EXAMPLES / "config" / "datasets" / "dynamic_world.yaml")
     assert cfg["collection"] == "GOOGLE/DYNAMICWORLD/V1"
     assert cfg["ee_project"] == "example-project"
-    assert cfg["band"] == "water"
+    assert cfg["bands"][0] == "water"
+    assert len(cfg["bands"]) == 9
