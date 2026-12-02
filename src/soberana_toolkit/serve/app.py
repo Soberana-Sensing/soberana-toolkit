@@ -134,13 +134,11 @@ def _heatmap(
     title: str,
     colorbar: str,
     stretch: bool,
-    colorscale: str = "Viridis",
-    limits: tuple[float, float] | None = None,
 ) -> go.Figure:
     x_name, y_name = data.dims[1], data.dims[0]
     values = np.asarray(data.values)
-    zmin, zmax = limits if limits is not None else (None, None)
-    if stretch and limits is None and np.isfinite(values).any():
+    zmin = zmax = None
+    if stretch and np.isfinite(values).any():
         finite = values[np.isfinite(values)]
         lower, upper = np.percentile(finite, (2, 98))
         if lower == upper:
@@ -155,7 +153,7 @@ def _heatmap(
             z=values,
             zmin=zmin,
             zmax=zmax,
-            colorscale=colorscale,
+            colorscale="Viridis",
             colorbar={"title": colorbar},
             hovertemplate=f"{x_name}=%{{x}}<br>{y_name}=%{{y}}<br>%{{z}}<extra></extra>",
         )
@@ -349,14 +347,7 @@ for row in range(rows):
                 continue
             units = data.attrs.get("units")
             st.plotly_chart(
-                _heatmap(
-                    data,
-                    f"{variable} — {product.name} — {chosen}",
-                    units or variable,
-                    stretch=not variable.startswith("wetness"),
-                    colorscale="Blues" if variable.startswith("wetness") else "Viridis",
-                    limits=(0, 1) if variable.startswith("wetness") else None,
-                ),
+                _heatmap(data, f"{variable} — {product.name} — {chosen}", units or variable, True),
                 width="stretch",
                 key=f"plot_{index}",
             )
@@ -386,13 +377,7 @@ for column, name, label in (
             shown += 1
             count = count.transpose(*spatial_coordinates(count)[::-1])
             st.plotly_chart(
-                _heatmap(
-                    count,
-                    f"{label} {count_path.stem} — {chosen}",
-                    "Valid images",
-                    False,
-                    colorscale="Blues",
-                ),
+                _heatmap(count, f"{label} {count_path.stem} — {chosen}", "Valid images", False),
                 width="stretch",
                 key=f"count_{name}_{count_path.stem}",
             )
@@ -589,7 +574,7 @@ if len(pair_choices) == 2:
                     y=y_values,
                     xbins={"start": -1, "end": 1, "size": 2 / 60},
                     ybins={"start": -1, "end": 1, "size": 2 / 60},
-                    colorscale="Blues",
+                    colorscale="Viridis",
                     colorbar={"title": "Pixels"},
                 )
             )
