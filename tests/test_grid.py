@@ -146,3 +146,74 @@ def test_sha256_changes_with_grid_definition(write_grid):
 def test_grid_is_immutable(grid):
     with pytest.raises(AttributeError):
         grid.resolution = 10  # type: ignore[misc]
+
+
+def test_snap_extent_lands_on_whole_pixels_in_grid_crs(tmp_path):
+    from pyproj import Transformer
+
+    from soberana_toolkit.grid import snap_extent
+
+    path = tmp_path / "g.yaml"
+    path.write_text(
+        "name: g\ncrs: EPSG:32628\nresolution: 30\n"
+        "resolution_policy: native_or_grid\nalign: upper-left\n"
+    )
+    grid = load_grid(path)
+    bbox = (-6.5, 38.2, -6.3, 38.4)
+    extent = snap_extent(bbox, grid)
+    assert extent["crs"] == "EPSG:32628"
+    for key in ("west", "south", "east", "north"):
+        assert extent[key] % 30 == 0
+    x0, y0, x1, y1 = Transformer.from_crs("EPSG:4326", 32628, always_xy=True).transform_bounds(*bbox)
+    assert extent["west"] <= x0 and extent["east"] >= x1
+    assert extent["south"] <= y0 and extent["north"] >= y1
+    assert extent["east"] - extent["west"] < (x1 - x0) + 60
+
+
+def test_snap_extent_is_identical_for_identical_aoi(tmp_path):
+    from soberana_toolkit.grid import snap_extent
+
+    path = tmp_path / "g.yaml"
+    path.write_text(
+        "name: g\ncrs: EPSG:32628\nresolution: 30\n"
+        "resolution_policy: native_or_grid\nalign: upper-left\n"
+    )
+    grid = load_grid(path)
+    bbox = (-6.45, 38.21, -6.33, 38.37)
+    assert snap_extent(bbox, grid) == snap_extent(bbox, grid)
+
+
+def test_geojson_bbox_handles_feature_collection():
+    from soberana_toolkit.grid import geojson_bbox
+
+    gj = {
+        "type": "FeatureCollection",
+        "features": [
+            {"type": "Feature", "geometry": {"type": "Point", "coordinates": [1.0, 2.0]}},
+            {"type": "Feature", "geometry": {"type": "Polygon",
+                "coordinates": [[[0.0, 1.0], [3.0, 1.0], [3.0, 4.0], [0.0, 4.0], [0.0, 1.0]]]}},
+        ],
+    }
+    assert geojson_bbox(gj) == (0.0, 1.0, 3.0, 4.0)
+
+
+def test_snap_to_lattice_aligns_offset_products():
+    import numpy as np
+    import xarray as xr
+
+    from soberana_toolkit.grid import snap_to_lattice
+
+    def product(x0, y0):
+        x = x0 + 30.0 * np.arange(10)
+        y = y0 - 30.0 * np.arange(8)
+        return xr.Dataset({"v": (("y", "x"), np.arange(80.0).reshape(8, 10))}, coords={"x": x, "y": y})
+
+    s2 = snap_to_lattice(product(351855.0, 1434545.0), 30)
+    s1 = snap_to_lattice(product(351875.0, 1434555.0), 30)
+    shared_x = np.intersect1d(s1.x.values, s2.x.values)
+    shared_y = np.intersect1d(s1.y.values, s2.y.values)
+    assert shared_x.size >= 8 and shared_y.size >= 6
+    assert np.all((s2.x.values / 30 - 0.5) % 1 == 0)
+    assert np.all((s2.y.values / 30 - 0.5) % 1 == 0)
+    assert np.isfinite(s1.v.values).all()
+    assert np.isfinite(s2.v.values).all()

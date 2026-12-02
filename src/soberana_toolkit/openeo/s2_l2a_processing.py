@@ -37,7 +37,7 @@ import xarray as xr
 import yaml
 from openeo.internal.graph_building import PGNode
 
-from soberana_toolkit.grid import Grid, load_grid
+from soberana_toolkit.grid import Grid, geojson_bbox, load_grid, snap_extent, snap_to_lattice
 from soberana_toolkit.timeline import PERIODS
  
 # ---------------------------------------------------------------- allowed values (openEO spec)
@@ -214,7 +214,7 @@ def build_cube(cfg: dict, conn, grid: Grid):
     codes = list(dict.fromkeys(roles.values()))
     cube = conn.load_collection(
         src["collection"],
-        spatial_extent=geojson,
+        spatial_extent=snap_extent(geojson_bbox(geojson), grid),
         temporal_extent=[str(src["time_start"]), end],
         bands=codes + ["SCL"],
         max_cloud_cover=src.get("max_cloud_cover"),
@@ -380,6 +380,7 @@ def split_netcdf_by_band(
     out_dir: Path,
     crs: int | str,
     descriptions: dict[str, str] | None = None,
+    resolution: float | None = None,
 ) -> list[Path]:
     """Write one NetCDF per requested band from an openEO multi-band result."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -420,6 +421,8 @@ def split_netcdf_by_band(
                     raise ValueError(f"{source}: no data variable found for output band {band!r}")
                 selected[band].attrs["description"] = descriptions[band]
                 selected.attrs["description"] = descriptions[band]
+            if resolution is not None:
+                selected = snap_to_lattice(selected, resolution)
             selected = selected.rio.write_crs(crs, grid_mapping_name="crs")
             for variable in selected.variables.values():
                 variable.encoding.pop("chunksizes", None)
@@ -510,6 +513,7 @@ def main(path: str, run: bool, check: bool):
                     out_dir,
                     grid.crs,
                     _output_descriptions(cfg),
+                    grid.resolution,
                 )
             for output in outputs:
                 print(f"output written to {output}")
