@@ -75,9 +75,9 @@ class OfflineConnection:
         )
         metadata = CubeMetadata(
             dimensions=[
-                SpatialDimension("x", [0, 1]),
-                SpatialDimension("y", [0, 1]),
-                TemporalDimension("t", [None, None]),
+                SpatialDimension("x", extent=[0, 1]),
+                SpatialDimension("y", extent=[0, 1]),
+                TemporalDimension("t", extent=[None, None]),
                 BandDimension(
                     "bands",
                     [
