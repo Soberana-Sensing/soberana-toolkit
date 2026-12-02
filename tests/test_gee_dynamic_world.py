@@ -63,6 +63,31 @@ def test_load_config_reads_nested_layout(tmp_path):
     assert cfg["output_dir"] == "data/derived/dynamic_world"
 
 
+def test_load_config_reads_project_id_from_environment(tmp_path, monkeypatch):
+    path = tmp_path / "dw.yaml"
+    path.write_text(
+        "grid: utm28_30m\naoi: {geojson: a.geojson}\n"
+        "source: {collection: C, time_start: '2016-01-01', time_end: '2016-12-31',"
+        " ee_project: '${EE_PROJECT}'}\n"
+        "output: {dir: d}\n"
+    )
+    monkeypatch.setenv("EE_PROJECT", "my-project-42")
+    assert load_config(path)["ee_project"] == "my-project-42"
+
+
+def test_load_config_fails_when_project_id_unset(tmp_path, monkeypatch):
+    path = tmp_path / "dw.yaml"
+    path.write_text(
+        "grid: utm28_30m\naoi: {geojson: a.geojson}\n"
+        "source: {collection: C, time_start: '2016-01-01', time_end: '2016-12-31',"
+        " ee_project: '${EE_PROJECT}'}\n"
+        "output: {dir: d}\n"
+    )
+    monkeypatch.delenv("EE_PROJECT", raising=False)
+    with pytest.raises(KeyError, match="EE_PROJECT"):
+        load_config(path)
+
+
 def test_load_config_requires_source_keys(tmp_path):
     path = tmp_path / "dw.yaml"
     path.write_text("grid: utm28_30m\naoi: {geojson: a}\nsource: {collection: C}\n")

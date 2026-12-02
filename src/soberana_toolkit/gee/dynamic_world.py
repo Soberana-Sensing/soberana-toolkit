@@ -2,9 +2,18 @@
 
 Each month is reduced in Earth Engine (mean of the water probability, count of scenes) and
 read back with an explicit affine grid, so pixels land exactly on the project lattice.
+
+Run from the project root:
+
+    python -m soberana_toolkit.gee --config cfg.yaml
+
+where cfg.yaml follows examples/config/datasets/dynamic_world.yaml. Needs an Earth Engine login
+(earthengine authenticate, stored under ~/.config/earthengine) and EE_PROJECT set in the environment.
+See docs/earth-engine.md.
 """
 
 import argparse
+import os
 from datetime import date
 from pathlib import Path
 
@@ -19,6 +28,15 @@ from soberana_toolkit.openeo.s2_l2a_processing import get_aoi
 PROB_BAND = "water"
 PROB_OUT = "water_probability"
 COUNT_OUT = "n_valid"
+
+
+def _env_value(value: str, key: str) -> str:
+    """Expand ${VAR} from the environment so ids and secrets stay out of config files."""
+    expanded = os.path.expandvars(value)
+    if "${" in expanded or not expanded:
+        name = value.strip("${}") if value.startswith("${") else value
+        raise KeyError(f"{key}: environment variable {name} is not set; see docs/earth-engine.md")
+    return expanded
 
 
 def load_config(path: Path) -> dict:
@@ -38,7 +56,7 @@ def load_config(path: Path) -> dict:
         "band": src.get("band", PROB_BAND),
         "time_start": src["time_start"],
         "time_end": src["time_end"],
-        "ee_project": src["ee_project"],
+        "ee_project": _env_value(str(src["ee_project"]), "source.ee_project"),
         "grid": cfg["grid"],
         "aoi": cfg["aoi"],
         "output_dir": output_dir,

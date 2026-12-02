@@ -33,8 +33,15 @@ def test_example_grids_load(example_project):
         assert grid.name == path.stem
 
 
-@pytest.mark.parametrize("config", load_dataset_configs(EXAMPLES / "config" / "datasets"),
-                         ids=lambda p: p.stem)
+def _openeo_example_configs():
+    return [
+        path
+        for path in load_dataset_configs(EXAMPLES / "config" / "datasets")
+        if (yaml.safe_load(path.read_text()) or {}).get("source", {}).get("kind") != "earth-engine"
+    ]
+
+
+@pytest.mark.parametrize("config", _openeo_example_configs(), ids=lambda p: p.stem)
 def test_example_dataset_builds_offline(example_project, config):
     cfg = yaml.safe_load(config.read_text())
     module = BUILDERS.get(config.stem, s2_l2a_processing)
@@ -58,3 +65,13 @@ def test_example_project_manifest_lists_matching_datasets(example_project):
     project = load_project(example_project / "config" / "project.yaml")
     errors = [f for f in check_project(project) if f.level == "error"]
     assert errors == []
+
+
+def test_example_earth_engine_config_loads_without_credentials(example_project, monkeypatch):
+    from soberana_toolkit.gee.dynamic_world import load_config
+
+    monkeypatch.setenv("EE_PROJECT", "example-project")
+    cfg = load_config(EXAMPLES / "config" / "datasets" / "dynamic_world.yaml")
+    assert cfg["collection"] == "GOOGLE/DYNAMICWORLD/V1"
+    assert cfg["ee_project"] == "example-project"
+    assert cfg["band"] == "water"
