@@ -1,9 +1,9 @@
 """Discovery helpers for derived NetCDF products."""
 
 import threading
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
 
 import numpy as np
 import xarray as xr
@@ -17,9 +17,8 @@ NETCDF_LOCK = threading.RLock()
 @contextmanager
 def open_netcdf(path: Path | str) -> Iterator[xr.Dataset]:
     """Open a NetCDF file while holding the process-wide lock. Read data before leaving the block."""
-    with NETCDF_LOCK:
-        with xr.open_dataset(path, decode_coords="all") as dataset:
-            yield dataset
+    with NETCDF_LOCK, xr.open_dataset(path, decode_coords="all") as dataset:
+        yield dataset
 
 
 _X_COORDINATES = ("x", "lon", "longitude")
@@ -83,6 +82,41 @@ def load_variable_formula(
             f"{config_path}: formula for index {variable_name!r} must be a non-empty string"
         )
     return formula
+
+
+def load_variable_description(
+    dataset_name: str,
+    variable_name: str,
+    config_dir: Path = Path("config/datasets"),
+) -> str | None:
+    """Load a variable description from its dataset config: indices first, then output.descriptions."""
+    config_path = config_dir / f"{dataset_name}.yaml"
+    if not config_path.is_file():
+        return None
+
+    config = yaml.safe_load(config_path.read_text()) or {}
+    if not isinstance(config, dict):
+        raise TypeError(f"{config_path}: expected a YAML mapping")
+    indices = config.get("indices") or {}
+    if not isinstance(indices, dict):
+        raise TypeError(f"{config_path}: 'indices' must be a mapping")
+    index_spec = indices.get(variable_name)
+    description = index_spec.get("description") if isinstance(index_spec, dict) else None
+    if description is None:
+        output = config.get("output") or {}
+        if not isinstance(output, dict):
+            raise TypeError(f"{config_path}: 'output' must be a mapping")
+        descriptions = output.get("descriptions") or {}
+        if not isinstance(descriptions, dict):
+            raise TypeError(f"{config_path}: 'output.descriptions' must be a mapping")
+        description = descriptions.get(variable_name)
+    if description is None:
+        return None
+    if not isinstance(description, str):
+        raise TypeError(f"{config_path}: description for {variable_name!r} must be a string")
+    if not description.strip():
+        raise ValueError(f"{config_path}: description for {variable_name!r} must be non-empty")
+    return description
 
 
 def load_dataset_timeline(

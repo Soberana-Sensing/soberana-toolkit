@@ -1,7 +1,6 @@
 """Streamlit browser for NetCDF products under ``data/derived``."""
 
 from contextlib import ExitStack
-from math import ceil
 from pathlib import Path
 
 import numpy as np
@@ -13,11 +12,12 @@ import xarray as xr
 
 from soberana_toolkit.serve.catalog import (
     NETCDF_LOCK,
-    open_netcdf,
     discover_dataset_variables,
     discover_datasets,
     load_dataset_timeline,
+    load_variable_description,
     matching_count_slice,
+    open_netcdf,
     spatial_coordinates,
     spatial_variables,
 )
@@ -30,6 +30,9 @@ from soberana_toolkit.timeline import expected_period_starts
 S2_NAME = "s2_l2a_monthly"
 S1_NAME = "s1_grd_monthly"
 PLOT_COUNTS = (1, 2, 4, 6, 8)
+MAX_LAG = 6
+TOP_N = 10
+ICON = Path(__file__).with_name("assets") / "favicon.png"
 
 
 @st.cache_data(show_spinner="Calculating SCL-class statistics...")
@@ -93,6 +96,24 @@ def _usable_variables(files: dict[str, Path]) -> list[str]:
     return usable
 
 
+def _timeseries_variables(files: dict[str, Path]) -> list[str]:
+    """Usable temporal variables; SCL fractions and static rasters are not series."""
+    return [
+        name
+        for name in _usable_variables(files)
+        if name not in SCL_CLASS_STYLES and name in _temporal_variables(files)
+    ]
+
+
+def _timeseries_datasets(datasets: list[Path]) -> list[Path]:
+    """Datasets offering at least one temporal variable; static products are not choosable."""
+    return [
+        path
+        for path in datasets
+        if _timeseries_variables(discover_dataset_variables(path))
+    ]
+
+
 def _time_dim(data: xr.DataArray) -> str | None:
     return next((name for name in ("t", "time") if name in data.dims), None)
 
@@ -100,9 +121,15 @@ def _time_dim(data: xr.DataArray) -> str | None:
 def _time_index(values: np.ndarray, chosen: object) -> int:
     days = np.asarray(values).astype("datetime64[D]")
     matches = np.flatnonzero(days == np.datetime64(chosen, "D"))
-    if matches.size != 1:
-        raise ValueError(f"no slice for {chosen}")
-    return int(matches[0])
+    if matches.size == 1:
+        return int(matches[0])
+    # Annual products (PRICOS, its season counts) sit on 1 January steps that no weekly or
+    # monthly timeline contains; resolve the chosen date to its season year instead.
+    if days.size and np.all(days == days.astype("datetime64[Y]")):
+        season = np.flatnonzero(days.astype("datetime64[Y]") == np.datetime64(chosen, "Y"))
+        if season.size == 1:
+            return int(season[0])
+    raise ValueError(f"no slice for {chosen}")
 
 
 def _select_slice(path: Path, variable: str, chosen: object) -> xr.DataArray:
@@ -172,6 +199,68 @@ def _heatmap(
     return figure
 
 
+def _histogram(data: xr.DataArray, title: str, x_title: str) -> go.Figure:
+    values = np.asarray(data.values, dtype=float)
+    values = values[np.isfinite(values)]
+    figure = go.Figure(go.Histogram(x=values, nbinsx=40, marker_color="#4C78A8"))
+    figure.update_layout(
+        title=title,
+        xaxis_title=x_title,
+        yaxis_title="Pixels",
+        margin={"l": 20, "r": 20, "t": 50, "b": 20},
+        bargap=0.05,
+    )
+    return figure
+
+
+_SIGNED_INDEXES = frozenset({"NDVI", "MNDWI", "NDWI", "NDMI", "NDCI"})
+_UNIT_VARIABLES = frozenset({"prico", "paddy"})
+
+
+def _valid_range(variable: str, data: xr.DataArray) -> tuple[float, float] | None:
+    """Possible value range from the variable attribute or the known index family."""
+    declared = data.attrs.get("valid_range")
+    if declared is not None and len(declared) == 2:
+        return float(declared[0]), float(declared[1])
+    if variable in _SIGNED_INDEXES:
+        return -1.0, 1.0
+    if variable in _UNIT_VARIABLES or variable.startswith(("scl_", "dw_", "wetness")):
+        return 0.0, 1.0
+    return None
+
+
+def _mask_outside_range(data: xr.DataArray, bounds: tuple[float, float]) -> tuple[xr.DataArray, int]:
+    """Set values outside bounds to NaN; return the slice and the number of masked pixels."""
+    lower, upper = bounds
+    values = np.asarray(data.values, dtype=float)
+    bad = np.isfinite(values) & ((values < lower) | (values > upper))
+    masked = data.where(~bad)
+    masked.attrs = data.attrs
+    return masked, int(bad.sum())
+
+
+def _clipped_pixel_count(path: Path, variable: str, chosen: object) -> int | None:
+    """Read the per-season clipping count stored by a generator, if present."""
+    with open_netcdf(path) as dataset:
+        counts = dataset[variable].attrs.get("clipped_pixels")
+        if counts is None:
+            return None
+        time_dim = _time_dim(dataset[variable])
+        index = _time_index(dataset[time_dim].values, chosen) if time_dim else 0
+    return int(np.atleast_1d(np.asarray(counts, dtype=int))[index])
+
+
+def _season_count(path: Path, variable: str, chosen: object) -> int | None:
+    """Read a one-value-per-season diagnostic variable, if the generator wrote one."""
+    with open_netcdf(path) as dataset:
+        if variable not in dataset.data_vars:
+            return None
+        data = dataset[variable]
+        time_dim = _time_dim(data)
+        index = _time_index(data[time_dim].values, chosen) if time_dim else 0
+        return int(data.values[index])
+
+
 def _date_options(anchor: Path) -> list:
     timeline = load_dataset_timeline(anchor.name)
     periods = expected_period_starts(timeline) if timeline is not None else None
@@ -188,9 +277,14 @@ def _date_options(anchor: Path) -> list:
 def _unit_range(values: np.ndarray) -> np.ndarray:
     """Scale to [-1, 1] using the kept values; Tukey 1.5*IQR fence drops outliers first (NaN)."""
     finite = values[np.isfinite(values)]
+    if finite.size == 0:
+        return np.full(values.shape, np.nan)
     q1, q3 = np.percentile(finite, (25, 75))
     fence = 1.5 * (q3 - q1)
-    keep = np.isfinite(values) & (values >= q1 - fence) & (values <= q3 + fence)
+    if fence == 0:  # zero IQR, e.g. mostly-zero shares: dropping the fence exposes the range
+        keep = np.isfinite(values)
+    else:
+        keep = np.isfinite(values) & (values >= q1 - fence) & (values <= q3 + fence)
     scaled = np.full(values.shape, np.nan)
     kept = values[keep]
     if kept.size:
@@ -211,7 +305,12 @@ def _on_same_lattice(a: np.ndarray, b: np.ndarray) -> bool:
 
 
 def _paired_values(
-    x_path: Path, x_variable: str, y_path: Path, y_variable: str, chosen: object
+    x_path: Path,
+    x_variable: str,
+    y_path: Path,
+    y_variable: str,
+    chosen: object,
+    scale: bool = True,
 ) -> tuple[np.ndarray, np.ndarray, int]:
     x = _select_slice(x_path, x_variable, chosen)
     y = _select_slice(y_path, y_variable, chosen)
@@ -225,12 +324,30 @@ def _paired_values(
         raise ValueError(f"{x_variable} and {y_variable} share no pixels.")
     x_raw = np.asarray(x.values, dtype=float).ravel()
     y_raw = np.asarray(y.values, dtype=float).ravel()
-    both_finite = np.isfinite(x_raw) & np.isfinite(y_raw)
-    x_scaled = _unit_range(x_raw)
-    y_scaled = _unit_range(y_raw)
-    keep = np.isfinite(x_scaled) & np.isfinite(y_scaled)
-    removed = int(both_finite.sum() - keep.sum())
-    return x_scaled[keep], y_scaled[keep], removed
+    if scale:
+        both_finite = np.isfinite(x_raw) & np.isfinite(y_raw)
+        x_used = _unit_range(x_raw)
+        y_used = _unit_range(y_raw)
+        keep = np.isfinite(x_used) & np.isfinite(y_used)
+        removed = int(both_finite.sum() - keep.sum())
+    else:
+        # No scaling: compare the stored values as-is, no outlier removal.
+        keep = np.isfinite(x_raw) & np.isfinite(y_raw)
+        x_used, y_used = x_raw, y_raw
+        removed = 0
+    return x_used[keep], y_used[keep], removed
+
+
+def _data_span(values: np.ndarray, pad: float = 0.03) -> tuple[float, float]:
+    """Min/max of finite values with a small margin; [0, 1] when nothing is finite."""
+    finite = values[np.isfinite(values)]
+    if finite.size == 0:
+        return 0.0, 1.0
+    lo, hi = float(finite.min()), float(finite.max())
+    if lo == hi:
+        return lo - 0.5, hi + 0.5
+    margin = (hi - lo) * pad
+    return lo - margin, hi + margin
 
 
 def _pair_statistics(x: np.ndarray, y: np.ndarray) -> dict | None:
@@ -272,10 +389,10 @@ def _month_anomalies(times: list, values: np.ndarray) -> np.ndarray:
     return anomalies
 
 
-def _lag_statistics(x: np.ndarray, y: np.ndarray, max_lag: int = 3) -> list[dict]:
+def _lag_statistics(x: np.ndarray, y: np.ndarray, max_lag: int = MAX_LAG) -> list[dict]:
     rows = []
     for lag in range(max_lag + 1):
-        a, b = x[: x.size - lag], y[lag:]
+        a, b = x[: max(x.size - lag, 0)], y[lag:]
         keep = np.isfinite(a) & np.isfinite(b)
         metrics = _pair_statistics(a[keep], b[keep])
         rows.append({
@@ -287,11 +404,91 @@ def _lag_statistics(x: np.ndarray, y: np.ndarray, max_lag: int = 3) -> list[dict
     return rows
 
 
+def _lag_correlations(x: np.ndarray, y: np.ndarray, max_lag: int = MAX_LAG) -> list[tuple]:
+    """Pearson r when x leads y by each lag, with the number of paired months."""
+    rows = []
+    for lag in range(max_lag + 1):
+        a, b = x[: max(x.size - lag, 0)], y[lag:]
+        keep = np.isfinite(a) & np.isfinite(b)
+        metrics = _pair_statistics(a[keep], b[keep])
+        rows.append((lag, None if metrics is None else metrics["pearson"], int(keep.sum())))
+    return rows
+
+
+def _ranked_lag_pairs(
+    series: dict[str, tuple[tuple, np.ndarray]], max_lag: int = MAX_LAG, top_n: int = TOP_N
+) -> dict[int, list[dict]]:
+    """Top pairs per lag, ranked by |r|; lag 0 is undirected, lags 1+ are directed."""
+    ranked: dict[int, list[dict]] = {lag: [] for lag in range(max_lag + 1)}
+    labels = list(series)
+    for index, x_label in enumerate(labels):
+        for y_label in labels[index + 1:]:
+            x_times, x_values = series[x_label]
+            y_times, y_values = series[y_label]
+            if x_times != y_times:
+                continue
+            for lag, r, months in _lag_correlations(x_values, y_values, max_lag):
+                if r is not None:
+                    ranked[lag].append(_pair_row(x_label, y_label, months, r))
+            for lag, r, months in _lag_correlations(y_values, x_values, max_lag):
+                if lag and r is not None:
+                    ranked[lag].append(_pair_row(y_label, x_label, months, r))
+    for lag, rows in ranked.items():
+        rows.sort(key=lambda row: abs(row["Pearson r"]), reverse=True)
+        del rows[top_n:]
+    return ranked
+
+
+def _pair_row(x_label: str, y_label: str, months: int, r: float) -> dict:
+    return {
+        "X (leads)": x_label,
+        "Y": y_label,
+        "Months": months,
+        "Pearson r": round(r, 3),
+    }
+
+
+def _series_candidates(datasets: list[Path]) -> tuple:
+    candidates = []
+    for product in datasets:
+        files = discover_dataset_variables(product)
+        for variable in _timeseries_variables(files):
+            path = files[variable]
+            stat = path.stat()
+            candidates.append(
+                (product.name, variable, str(path), stat.st_mtime_ns, stat.st_size)
+            )
+    return tuple(candidates)
+
+
+@st.cache_data(show_spinner="Ranking time-series pairs...")
+def _cached_ranked_lag_pairs(
+    candidates: tuple,
+    class_signatures: tuple,
+    class_name: str,
+    mode: str,
+    max_lag: int = MAX_LAG,
+    top_n: int = TOP_N,
+) -> dict[int, list[dict]]:
+    series = {}
+    for dataset_name, variable, path, mtime, size in candidates:
+        try:
+            times, values = _class_series(
+                path, variable, (mtime, size), class_signatures, class_name
+            )
+        except (KeyError, ValueError):
+            continue
+        if mode == "Anomaly":
+            values = _month_anomalies(times, values)
+        series[f"{dataset_name} · {variable}"] = (tuple(times), _unit_range(values))
+    return _ranked_lag_pairs(series, max_lag=max_lag, top_n=top_n)
+
+
 def _find(datasets: list[Path], name: str) -> Path | None:
     return next((path for path in datasets if path.name == name), None)
 
 
-st.set_page_config(page_title="Derived data browser", layout="wide")
+st.set_page_config(page_title="Soberana Toolkit", page_icon=str(ICON), layout="wide")
 
 data_root = Path("data/derived")
 if not data_root.is_dir():
@@ -310,59 +507,119 @@ if not date_options:
     st.stop()
 
 with st.sidebar:
-    n_plots = st.radio("Plots", PLOT_COUNTS, horizontal=True)
+    n_plots = st.radio("Plots", PLOT_COUNTS, horizontal=True, key="n_plots")
     if len(date_options) == 1:
         chosen = date_options[0]
         st.caption(f"Date: {chosen}")
     else:
         chosen = st.select_slider("Date", options=date_options, format_func=str)
 
-st.title("Derived data browser")
+st.title("Soberana Toolkit")
 st.caption(f"Date: {chosen}")
 
-columns = 1 if n_plots == 1 else 2
-rows = ceil(n_plots / columns)
-for row in range(rows):
-    grid = st.columns(columns)
-    for col in range(columns):
-        index = row * columns + col
-        if index >= n_plots:
-            break
-        with grid[col], st.container(border=True):
-            product = st.selectbox(
-                "Product",
-                datasets,
-                format_func=lambda path: path.name,
-                key=f"product_{index}",
+for index in range(n_plots):
+    plot_column, histogram_column = st.columns([3, 1])
+    data = None
+    with plot_column, st.container(border=True):
+        product = st.selectbox(
+            "Product",
+            datasets,
+            format_func=lambda path: path.name,
+            key=f"product_{index}",
+        )
+        variable_files = discover_dataset_variables(product)
+        variable_names = _usable_variables(variable_files)
+        if not variable_names:
+            st.warning(f"No variables with data found in {product.name}.")
+            continue
+        current = st.session_state.get(f"variable_{index}")
+        if current not in variable_names:  # product changed since the widget was stored
+            current = variable_names[0]
+        description = load_variable_description(product.name, current)
+        if description is None:
+            with open_netcdf(variable_files[current]) as dataset:
+                description = dataset[current].attrs.get("description")
+        variable = st.selectbox(
+            "Variable", variable_names, key=f"variable_{index}",
+            help=description,
+        )
+        try:
+            data = _select_slice(variable_files[variable], variable, chosen)
+        except ValueError as error:
+            st.warning(str(error))
+            continue
+        bounds = _valid_range(variable, data)
+        clipped = _clipped_pixel_count(variable_files[variable], variable, chosen)
+        masked = 0
+        if bounds is not None:
+            data, masked = _mask_outside_range(data, bounds)
+        if not np.isfinite(data.values).any():
+            st.warning(f"No {variable} values for {chosen}.")
+            if variable == "prico":
+                missing_months = _season_count(
+                    variable_files[variable], "missing_ndvi_months", chosen
+                )
+                if missing_months:
+                    st.caption(
+                        f"{missing_months} monthly NDVI composites are missing in this season."
+                    )
+            continue
+        units = data.attrs.get("units")
+        unit_interval = variable.startswith(("wetness", "dw_"))
+        st.plotly_chart(
+            _heatmap(
+                data,
+                f"{variable} — {product.name} — {chosen} — {data.size:,} pixels",
+                units or variable,
+                stretch=not variable.startswith("wetness"),
+                colorscale="Blues" if variable.startswith("wetness") else "Viridis",
+                limits=(0, 1) if variable.startswith("wetness") else None,
+            ),
+            width="stretch",
+            key=f"plot_{index}",
+        )
+        total = max(data.size, 1)
+        if bounds is not None:
+            st.caption(
+                f"{masked:,} of {total:,} pixels ({masked / total:.1%}) outside possible range "
+                f"[{bounds[0]:g}, {bounds[1]:g}], masked as NaN."
             )
-            variable_files = discover_dataset_variables(product)
-            variable_names = _usable_variables(variable_files)
-            if not variable_names:
-                st.warning(f"No variables with data found in {product.name}.")
-                continue
-            variable = st.selectbox("Variable", variable_names, key=f"variable_{index}")
-            try:
-                data = _select_slice(variable_files[variable], variable, chosen)
-            except ValueError as error:
-                st.warning(str(error))
-                continue
-            if not np.isfinite(data.values).any():
-                st.warning(f"No {variable} values for {chosen}.")
-                continue
-            units = data.attrs.get("units")
-            unit_interval = variable.startswith(("wetness", "dw_"))
+        if clipped is not None:
+            st.caption(
+                f"{clipped:,} of {total:,} pixels ({clipped / total:.1%}) had a raw PRICOS outside "
+                "[0, 1] and were clipped when the file was generated."
+            )
+        if variable == "prico":
+            masked_fits = [
+                (label, count)
+                for label, count in (
+                    ("NDVI", _season_count(variable_files[variable], "ndvi_masked_pixels", chosen)),
+                    ("MNDWI", _season_count(variable_files[variable], "mndwi_masked_pixels", chosen)),
+                )
+                if count is not None
+            ]
+            if masked_fits:
+                st.caption(
+                    "; ".join(
+                        f"{count:,} of {total:,} pixels ({count / total:.1%}) had {label} fit values "
+                        "outside [-1, 1], masked as NaN"
+                        for label, count in masked_fits
+                    )
+                    + "."
+                )
+            missing_months = _season_count(
+                variable_files[variable], "missing_ndvi_months", chosen
+            )
+            if missing_months:
+                st.caption(f"{missing_months} monthly NDVI composites are missing in this season.")
+    if data is not None and np.isfinite(data.values).any():
+        with histogram_column, st.container(border=True):
             st.plotly_chart(
-                _heatmap(
-                    data,
-                    f"{variable} — {product.name} — {chosen}",
-                    units or variable,
-                    stretch=not variable.startswith("wetness"),
-                    colorscale="Blues" if variable.startswith("wetness") else "Viridis",
-                    limits=(0, 1) if variable.startswith("wetness") else None,
-                ),
+                _histogram(data, "Distribution", units or variable),
                 width="stretch",
-                key=f"plot_{index}",
+                key=f"histogram_{index}",
             )
+
 
 st.divider()
 st.subheader(f"Valid images per pixel · {chosen}")
@@ -561,15 +818,30 @@ for column, side in ((pair_columns[0], "X"), (pair_columns[1], "Y")):
             pair_choices[side] = (files[variable], variable)
 
 if len(pair_choices) == 2:
+    pair_scale = st.checkbox(
+        "Scale to [-1, 1]",
+        value=True,
+        key="pair_scale",
+        help="On: drop outliers with the 1.5 × IQR rule, then stretch each variable linearly to "
+        "[-1, 1] for comparison. Off: plot the stored values as they are.",
+    )
     try:
-        x_values, y_values, removed = _paired_values(*pair_choices["X"], *pair_choices["Y"], chosen)
+        x_values, y_values, removed = _paired_values(
+            *pair_choices["X"], *pair_choices["Y"], chosen, scale=pair_scale
+        )
     except ValueError as error:
         st.warning(str(error))
     else:
         metrics = _pair_statistics(x_values, y_values)
         x_label, y_label = pair_choices["X"][1], pair_choices["Y"][1]
         if metrics is None:
-            st.info("Fewer than three pixels have valid values for both variables.")
+            if x_values.size < 3:
+                st.info("Fewer than three pixels have valid values for both variables.")
+            else:
+                st.info(
+                    "One of the variables is constant across the compared pixels; "
+                    "correlation is undefined."
+                )
         else:
             cols = st.columns(4)
             cols[0].metric("Pixels", f"{metrics['n']:,}")
@@ -585,40 +857,57 @@ if len(pair_choices) == 2:
                 help="Strength of a consistent up-or-down relationship, from -1 to 1, based on "
                 "ranks. Does not require a straight line and is less affected by outliers.",
             )
-            cols[3].metric("Slope (Y per X, scaled)", f"{metrics['slope']:.3f}")
+            cols[3].metric(
+                "Slope (Y per X, scaled)" if pair_scale else "Slope (Y per X)",
+                f"{metrics['slope']:.3f}",
+            )
+            if pair_scale:
+                x_axis = (f"{x_label} (scaled)", (-1.0, 1.0))
+                y_axis = (f"{y_label} (scaled)", (-1.0, 1.0))
+                suffix = " (scaled to [-1, 1])"
+            else:
+                x_axis = (x_label, _data_span(x_values))
+                y_axis = (y_label, _data_span(y_values))
+                suffix = ""
             figure = go.Figure(
                 go.Histogram2d(
                     x=x_values,
                     y=y_values,
-                    xbins={"start": -1, "end": 1, "size": 2 / 60},
-                    ybins={"start": -1, "end": 1, "size": 2 / 60},
+                    xbins={"start": x_axis[1][0], "end": x_axis[1][1], "size": (x_axis[1][1] - x_axis[1][0]) / 60},
+                    ybins={"start": y_axis[1][0], "end": y_axis[1][1], "size": (y_axis[1][1] - y_axis[1][0]) / 60},
                     colorscale="Blues",
                     colorbar={"title": "Pixels"},
                 )
             )
             figure.add_trace(
                 go.Scatter(
-                    x=[-1, 1],
-                    y=[metrics["intercept"] + metrics["slope"] * v for v in (-1, 1)],
+                    x=list(x_axis[1]),
+                    y=[metrics["intercept"] + metrics["slope"] * v for v in x_axis[1]],
                     mode="lines",
                     line={"color": "red", "dash": "dash"},
                     name="linear fit",
                 )
             )
             figure.update_layout(
-                title=f"{y_label} vs {x_label} · {chosen} (scaled to [-1, 1])",
-                xaxis_title=f"{x_label} (scaled)",
-                yaxis_title=f"{y_label} (scaled)",
+                title=f"{y_label} vs {x_label} · {chosen}{suffix}",
+                xaxis_title=x_axis[0],
+                yaxis_title=y_axis[0],
                 margin={"l": 20, "r": 20, "t": 50, "b": 20},
             )
-            figure.update_xaxes(range=[-1, 1])
-            figure.update_yaxes(range=[-1, 1])
+            figure.update_xaxes(range=list(x_axis[1]))
+            figure.update_yaxes(range=list(y_axis[1]))
             st.plotly_chart(figure, width="stretch", key="pair_scatter")
-            st.caption(
-                "Outliers removed per variable with the 1.5 × IQR rule for this date before scaling "
-                f"each variable linearly to [-1, 1]; **{removed:,} pixels removed**. Correlations use "
-                "the cleaned, scaled values; slope is in scaled units."
-            )
+            if pair_scale:
+                st.caption(
+                    "Outliers removed per variable with the 1.5 × IQR rule for this date before "
+                    f"scaling each variable linearly to [-1, 1]; **{removed:,} pixels removed**. "
+                    "Correlations use the cleaned, scaled values; slope is in scaled units."
+                )
+            else:
+                st.caption(
+                    "Stored values compared as they are, with no outlier removal or scaling. "
+                    "Slope is in the variable's own units."
+                )
 
 
 st.divider()
@@ -636,37 +925,48 @@ else:
         format_func=lambda name: SCL_CLASS_STYLES[name][0],
         key="ts_class",
     )
+    timeseries_datasets = _timeseries_datasets(datasets)
+    if not timeseries_datasets:
+        st.info("No temporal datasets with non-SCL variables were found.")
     ts_columns = st.columns(2)
     ts_choices = {}
     for column, side in ((ts_columns[0], "X"), (ts_columns[1], "Y")):
         with column:
+            if not timeseries_datasets:
+                continue
             product = st.selectbox(
                 f"{side} product",
-                datasets,
+                timeseries_datasets,
+                index=(
+                    timeseries_datasets.index(s2)
+                    if s2 in timeseries_datasets
+                    else 0
+                ),
                 format_func=lambda path: path.name,
                 key=f"ts_{side}_product",
             )
             files = discover_dataset_variables(product)
-            names = [
-                name
-                for name in _usable_variables(files)
-                if name not in SCL_CLASS_STYLES and name in _temporal_variables(files)
-            ]
+            names = _timeseries_variables(files)
             if names:
                 variable = st.selectbox(f"{side} variable", names, key=f"ts_{side}_variable")
                 ts_choices[side] = (files[variable], variable)
 
     if len(ts_choices) == 2:
         series = {}
-        for side, (path, variable) in ts_choices.items():
-            stat = path.stat()
-            times, medians = _class_series(
-                str(path), variable, (stat.st_mtime_ns, stat.st_size), class_signatures, class_name
-            )
-            series[side] = (times, medians)
-        if series["X"][0] != series["Y"][0]:
+        try:
+            for side, (path, variable) in ts_choices.items():
+                stat = path.stat()
+                times, medians = _class_series(
+                    str(path), variable, (stat.st_mtime_ns, stat.st_size),
+                    class_signatures, class_name,
+                )
+                series[side] = (times, medians)
+        except ValueError as error:
+            st.warning(str(error))
+            series = {}
+        if len(series) == 2 and series["X"][0] != series["Y"][0]:
             st.warning("X and Y do not share the same monthly timeline.")
-        else:
+        elif len(series) == 2:
             times = series["X"][0]
             x_label, y_label = ts_choices["X"][1], ts_choices["Y"][1]
             mode = st.radio(
@@ -677,14 +977,29 @@ else:
                 help="Anomaly: each value minus the median of its calendar month across years. "
                 "Removes the seasonal cycle so only departures from normal are compared.",
             )
+            ts_scale = st.checkbox(
+                "Scale to [-1, 1]",
+                value=True,
+                key="ts_scale",
+                help="On: drop outliers with the 1.5 × IQR rule, then stretch each series linearly "
+                "to [-1, 1]. Off: plot the stored (or anomaly) values as they are.",
+            )
             x_values, y_values = series["X"][1], series["Y"][1]
             if mode == "Anomaly":
                 x_values = _month_anomalies(times, x_values)
                 y_values = _month_anomalies(times, y_values)
-            x_scaled = _unit_range(x_values)
-            y_scaled = _unit_range(y_values)
-            keep = np.isfinite(x_scaled) & np.isfinite(y_scaled)
-            metrics = _pair_statistics(x_scaled[keep], y_scaled[keep])
+            if ts_scale:
+                x_plot = _unit_range(x_values)
+                y_plot = _unit_range(y_values)
+                axis_title = "Scaled to [-1, 1]"
+                name_suffix = " (scaled)"
+            else:
+                # No scaling: X and Y keep their own units, so each gets its own axis.
+                x_plot, y_plot = x_values, y_values
+                axis_title = "Value"
+                name_suffix = ""
+            keep = np.isfinite(x_plot) & np.isfinite(y_plot)
+            metrics = _pair_statistics(x_plot[keep], y_plot[keep])
             if metrics is None:
                 st.info(
                     "Not enough valid months to compare. Anomalies need at least two years of "
@@ -706,23 +1021,96 @@ else:
                     "monthly series, from -1 to 1, based on ranks.",
                 )
             figure = go.Figure()
-            figure.add_trace(go.Scatter(x=times, y=x_scaled, mode="lines+markers", name=f"{x_label} (scaled)"))
-            figure.add_trace(go.Scatter(x=times, y=y_scaled, mode="lines+markers", name=f"{y_label} (scaled)"))
+            figure.add_trace(
+                go.Scatter(
+                    x=times,
+                    y=x_plot,
+                    mode="lines+markers",
+                    name=f"{x_label}{name_suffix}",
+                    yaxis="y",
+                )
+            )
+            figure.add_trace(
+                go.Scatter(
+                    x=times,
+                    y=y_plot,
+                    mode="lines+markers",
+                    name=f"{y_label}{name_suffix}",
+                    yaxis="y" if ts_scale else "y2",
+                )
+            )
             figure.update_layout(
                 title=f"Fraction-weighted median · {SCL_CLASS_STYLES[class_name][0]} · {mode.lower()}",
-                yaxis_title="Scaled to [-1, 1]",
+                yaxis={"title": axis_title},
                 margin={"l": 20, "r": 20, "t": 50, "b": 20},
             )
+            if not ts_scale:
+                figure.update_layout(
+                    yaxis2={
+                        "title": y_label,
+                        "overlaying": "y",
+                        "side": "right",
+                        "showgrid": False,
+                    },
+                    yaxis={"title": x_label},
+                )
             figure.update_xaxes(type="date")
             st.plotly_chart(figure, width="stretch", key="ts_series")
             st.markdown("**Lag correlation** · does X lead Y?")
             st.dataframe(
-                _lag_statistics(x_scaled, y_scaled), hide_index=True, width="stretch"
+                _lag_statistics(x_plot, y_plot), hide_index=True, width="stretch"
             )
             st.caption(
                 "Raw monthly series correlate partly because of the shared seasonal cycle; "
                 "anomalies remove it. Each month's median uses only the years with data for that "
-                "month, so anomalies are noisy on short records. Series are scaled over all "
-                "months with the same outlier rule as the date scatter."
+                "month, so anomalies are noisy on short records. "
+                + (
+                    "Series are scaled over all months with the same outlier rule as the date "
+                    "scatter."
+                    if ts_scale
+                    else "Series use their stored units, with no outlier removal or scaling."
+                )
             )
+
+            if timeseries_datasets and st.button(
+                "Find top correlated pairs", key="ts_find"
+            ):
+                st.session_state["ts_find_active"] = True
+            if st.session_state.get("ts_find_active"):
+                scan_key = (class_name, mode, MAX_LAG, TOP_N)
+                scans = dict(st.session_state.get("ts_find_scans") or {})
+                if scan_key not in scans:
+                    scans[scan_key] = _cached_ranked_lag_pairs(
+                        _series_candidates(timeseries_datasets),
+                        class_signatures,
+                        class_name,
+                        mode,
+                    )
+                    st.session_state["ts_find_scans"] = scans
+                ranked = scans[scan_key]
+                st.markdown(
+                    f"**Top {TOP_N} correlated pairs across all temporal variables** · ranked "
+                    "by |Pearson r| · "
+                    f"{SCL_CLASS_STYLES[class_name][0]} · {mode.lower()}"
+                )
+                for lag, tab in enumerate(
+                    st.tabs([f"Lag {lag}" for lag in range(MAX_LAG + 1)])
+                ):
+                    with tab:
+                        rows = ranked.get(lag, [])
+                        if rows:
+                            st.dataframe(rows, hide_index=True, width="stretch")
+                        else:
+                            st.caption(
+                                "No pair has enough overlapping months here. A lag needs at "
+                                "least 3 paired months, so lag k needs at least k + 3 months of "
+                                "series."
+                            )
+                st.caption(
+                    f"Lag 0 compares the same month; lags 1–{MAX_LAG} mean X leads Y by that "
+                    "many months. "
+                    "Ranking uses the absolute correlation; the sign in the table shows direction. "
+                    "Switching Raw/Anomaly or SCL class recomputes the ranking. "
+                    "Only temporal variables are scanned — static products are excluded."
+                )
 
