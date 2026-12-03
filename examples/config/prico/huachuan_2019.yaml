@@ -1,0 +1,20 @@
+# PRICOS run for Huachuan County, Heilongjiang, China (site A of Lou et al. 2025).
+# Inputs are 2019 growing-season products from the consuming project; the recipe's
+# season is single-crop rice, transplanting mid-May, harvest early October.
+# Window values are day-of-year placeholders to calibrate against the local cropping calendar.
+source_window: "2019-01-01 to 2019-12-31 (Sentinel-1 VH, Sentinel-2 NDVI and MNDWI)"
+inputs:
+  ndvi:
+    path: data/derived/s2_l2a_monthly/NDVI.nc
+    variable: NDVI
+  mndwi:
+    path: data/derived/s2_l2a_monthly/MNDWI.nc
+    variable: MNDWI
+  vh:
+    path: data/derived/s1_grd_monthly/sigma0_vh_db_desc.nc
+    variable: sigma0_vh_db_desc
+windows:
+  transplanting_doy: [135, 166]   # mid-May to mid-June
+  peak_doy: [190, 240]            # July to late August
+threshold: 0.6
+output: data/derived/prico/huachuan_2019.nc
