@@ -1,0 +1,7 @@
+# A named grid: the only place a CRS or pixel size is set.
+# CHIRPS v2.0 daily precipitation (1981-01-01 to present) is delivered on a 0.05 degree grid.
+name: chirps_005
+crs: EPSG:4326
+resolution: 0.05
+resolution_policy: native_or_grid
+align: upper-left

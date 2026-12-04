@@ -518,6 +518,17 @@ def _composite_caption(dataset_dir: Path) -> str | None:
     return f"Composite: {description}"
 
 
+def _aoi_monthly_paths(datasets: list[Path]) -> list[Path]:
+    """Climate AOI tables written beside their native-grid products."""
+    return [path / "aoi_monthly.nc" for path in datasets if (path / "aoi_monthly.nc").is_file()]
+
+
+@st.cache_data(show_spinner=False)
+def _load_aoi_monthly(path: str, signature: tuple[int, int]) -> xr.Dataset:
+    with open_netcdf(path) as dataset:
+        return dataset.load()
+
+
 st.set_page_config(page_title="Soberana Toolkit", page_icon=str(ICON), layout="wide")
 
 data_root = Path("data/derived")
@@ -652,6 +663,38 @@ for index in range(n_plots):
                 width="stretch",
                 key=f"histogram_{index}",
             )
+
+
+climate_paths = _aoi_monthly_paths(datasets)
+if climate_paths:
+    st.divider()
+    st.subheader("Climate series · AOI")
+    series = {}
+    for path in climate_paths:
+        stat = path.stat()
+        dataset = _load_aoi_monthly(str(path), (stat.st_mtime_ns, stat.st_size))
+        for name in dataset.data_vars:
+            series[f"{path.parent.name} · {name}"] = dataset[name]
+    choice = st.selectbox("Series", list(series), key="climate_series")
+    data = series[choice]
+    values = np.asarray(data.values, dtype=float)
+    if np.isfinite(values).any():
+        months = pd.to_datetime(data.t.values)
+        if data.attrs.get("monthly_reducer") == "sum":
+            figure = go.Figure(go.Bar(x=months, y=values, marker_color="#4C78A8"))
+        else:
+            figure = go.Figure(
+                go.Scatter(x=months, y=values, mode="lines+markers", line_color="#C44E52")
+            )
+        figure.update_layout(
+            title=f"{choice} · AOI monthly",
+            xaxis_title="Month",
+            yaxis_title=data.attrs.get("units") or choice,
+            margin={"l": 20, "r": 20, "t": 50, "b": 20},
+        )
+        st.plotly_chart(figure, width="stretch", key="climate_series_plot")
+    else:
+        st.info(f"No {choice} values in the AOI table.")
 
 
 st.divider()

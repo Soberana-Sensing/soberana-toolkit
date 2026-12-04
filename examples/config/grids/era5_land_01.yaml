@@ -1,0 +1,7 @@
+# A named grid: the only place a CRS or pixel size is set.
+# ERA5-Land hourly (1950-01-01 to present) is delivered on a 0.1 degree grid (about 11 km).
+name: era5_land_01
+crs: EPSG:4326
+resolution: 0.1
+resolution_policy: native_or_grid
+align: upper-left
