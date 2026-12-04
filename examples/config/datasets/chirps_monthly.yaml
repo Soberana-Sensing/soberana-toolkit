@@ -1,0 +1,42 @@
+# CHIRPS v2.0 daily precipitation (1981-01-01 to present), monthly sums and a native-grid raster.
+# The AOI tables hold daily and monthly values; the raster keeps the 0.05 degree source grid.
+# Needs EE_PROJECT in the environment and an Earth Engine login; see docs/earth-engine.md.
+name: chirps_monthly
+group: climate
+
+grid: chirps_005
+timeline: monthly_2016_2025
+
+aoi:
+  geojson: data/aoi/example.geojson
+
+source:
+  kind: earth-engine
+  provider: Climate Hazards Center, University of California Santa Barbara, via Earth Engine
+  collection: UCSB-CHG/CHIRPS/DAILY
+  citation: Funk et al. 2015, Scientific Data 2, 150066, doi 10.1038/sdata.2015.66
+  cadence: daily
+  native_resolution: 0.05
+  time_start: "2016-01-01"
+  time_end: "2025-12-31"
+  ee_project: "${EE_PROJECT}"
+  variables:
+    precipitation:
+      band: precipitation
+      monthly_reducer: sum       # daily values are mm/day, so the month is their sum
+      units: mm
+      description: >-
+        Monthly precipitation total from CHIRPS v2.0 daily data. The daily value is a
+        rain-gauge-adjusted satellite estimate in mm/day; the monthly value is the sum of
+        the daily values in the calendar month.
+
+processing:
+  temporal:
+    aggregate:
+      period: month
+
+output:
+  dir: data/derived/chirps_monthly
+  raster: true
+  aoi_daily: aoi_daily.nc
+  aoi_monthly: aoi_monthly.nc

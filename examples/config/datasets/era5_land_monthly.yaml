@@ -1,0 +1,168 @@
+# ERA5-Land hourly reanalysis (1950-01-01 to present), monthly aggregates and a native-grid raster.
+# Accumulated bands use the *_hourly variants, which are per-hour values and can be summed.
+# Needs EE_PROJECT in the environment and an Earth Engine login; see docs/earth-engine.md.
+name: era5_land_monthly
+group: climate
+
+grid: era5_land_01
+timeline: monthly_2016_2025
+
+aoi:
+  geojson: data/aoi/example.geojson
+
+source:
+  kind: earth-engine
+  provider: ECMWF Copernicus Climate Change Service, via Earth Engine
+  collection: ECMWF/ERA5_LAND/HOURLY
+  citation: Muñoz Sabater 2019, ERA5-Land hourly data, doi 10.24381/cds.e2161bac
+  cadence: hourly
+  native_resolution: 0.1
+  time_start: "2016-01-01"
+  time_end: "2025-12-31"
+  ee_project: "${EE_PROJECT}"
+  variables:
+    precipitation:
+      band: total_precipitation_hourly
+      daily_reducer: sum
+      monthly_reducer: sum
+      scale: 1000                       # m -> mm
+      units: mm
+      description: Total precipitation, rain and snow, summed over the period.
+    potential_evaporation:
+      band: potential_evaporation_hourly
+      daily_reducer: sum
+      monthly_reducer: sum
+      scale: 1000                       # m -> mm
+      units: mm
+      description: Potential evaporation over well-watered reference vegetation, summed.
+    runoff:
+      band: runoff_hourly
+      daily_reducer: sum
+      monthly_reducer: sum
+      scale: 1000                       # m -> mm
+      units: mm
+      description: Total runoff, surface plus subsurface, summed over the period.
+    soil_water_layer_1:
+      band: volumetric_soil_water_layer_1
+      daily_reducer: mean
+      monthly_reducer: mean
+      units: m3 m-3
+      description: Volumetric soil water in layer 1, 0 to 7 cm.
+    soil_water_layer_2:
+      band: volumetric_soil_water_layer_2
+      daily_reducer: mean
+      monthly_reducer: mean
+      units: m3 m-3
+      description: Volumetric soil water in layer 2, 7 to 28 cm.
+    soil_water_layer_3:
+      band: volumetric_soil_water_layer_3
+      daily_reducer: mean
+      monthly_reducer: mean
+      units: m3 m-3
+      description: Volumetric soil water in layer 3, 28 to 100 cm.
+    soil_water_layer_4:
+      band: volumetric_soil_water_layer_4
+      daily_reducer: mean
+      monthly_reducer: mean
+      units: m3 m-3
+      description: Volumetric soil water in layer 4, 100 to 289 cm.
+    temperature_2m:
+      band: temperature_2m
+      daily_reducer: mean
+      monthly_reducer: mean
+      offset: -273.15                   # K -> degC
+      units: degC
+      description: Air temperature at 2 m above the surface.
+    dewpoint_temperature_2m:
+      band: dewpoint_temperature_2m
+      daily_reducer: mean
+      monthly_reducer: mean
+      offset: -273.15                   # K -> degC
+      units: degC
+      description: Dewpoint temperature at 2 m, a measure of air humidity.
+    soil_temperature_layer_1:
+      band: soil_temperature_level_1
+      daily_reducer: mean
+      monthly_reducer: mean
+      offset: -273.15                   # K -> degC
+      units: degC
+      description: Soil temperature in layer 1, 0 to 7 cm.
+    soil_temperature_layer_2:
+      band: soil_temperature_level_2
+      daily_reducer: mean
+      monthly_reducer: mean
+      offset: -273.15                   # K -> degC
+      units: degC
+      description: Soil temperature in layer 2, 7 to 28 cm.
+    soil_temperature_layer_3:
+      band: soil_temperature_level_3
+      daily_reducer: mean
+      monthly_reducer: mean
+      offset: -273.15                   # K -> degC
+      units: degC
+      description: Soil temperature in layer 3, 28 to 100 cm.
+    soil_temperature_layer_4:
+      band: soil_temperature_level_4
+      daily_reducer: mean
+      monthly_reducer: mean
+      offset: -273.15                   # K -> degC
+      units: degC
+      description: Soil temperature in layer 4, 100 to 289 cm.
+    solar_radiation_downwards:
+      band: surface_solar_radiation_downwards_hourly
+      daily_reducer: sum
+      monthly_reducer: sum
+      scale: 0.000001                   # J m-2 -> MJ m-2
+      units: MJ m-2
+      description: Incoming solar radiation at the surface, summed over the period.
+    net_solar_radiation:
+      band: surface_net_solar_radiation_hourly
+      daily_reducer: sum
+      monthly_reducer: sum
+      scale: 0.000001                   # J m-2 -> MJ m-2
+      units: MJ m-2
+      description: Net solar radiation at the surface, incoming minus reflected, summed.
+    latent_heat_flux:
+      band: surface_latent_heat_flux_hourly
+      daily_reducer: sum
+      monthly_reducer: sum
+      scale: 0.000001                   # J m-2 -> MJ m-2
+      units: MJ m-2
+      description: Surface latent heat flux, accumulated; positive is downward.
+    sensible_heat_flux:
+      band: surface_sensible_heat_flux_hourly
+      daily_reducer: sum
+      monthly_reducer: sum
+      scale: 0.000001                   # J m-2 -> MJ m-2
+      units: MJ m-2
+      description: Surface sensible heat flux, accumulated; positive is downward.
+    wind_u_10m:
+      band: u_component_of_wind_10m
+      daily_reducer: mean
+      monthly_reducer: mean
+      units: m s-1
+      description: Eastward wind component at 10 m.
+    wind_v_10m:
+      band: v_component_of_wind_10m
+      daily_reducer: mean
+      monthly_reducer: mean
+      units: m s-1
+      description: Northward wind component at 10 m.
+    surface_pressure:
+      band: surface_pressure
+      daily_reducer: mean
+      monthly_reducer: mean
+      scale: 0.01                       # Pa -> hPa
+      units: hPa
+      description: Atmospheric pressure at the surface.
+
+processing:
+  temporal:
+    aggregate:
+      period: month
+
+output:
+  dir: data/derived/era5_land_monthly
+  raster: true
+  aoi_daily: aoi_daily.nc
+  aoi_monthly: aoi_monthly.nc

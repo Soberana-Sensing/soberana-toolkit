@@ -3,8 +3,8 @@
 Requires the ``serve`` extra; skipped when Streamlit or Plotly is not installed.
 """
 
-from datetime import date
 import json
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -249,6 +249,27 @@ def test_app_falls_back_to_timeline_for_composite(project):
     )
     app = run_app()
     assert "Composite: monthly, 2024-01-01 to 2024-03-31" in [c.value for c in app.caption]
+
+
+def test_app_shows_climate_aoi_series(project):
+    climate = project / "data" / "derived" / "chirps_monthly"
+    climate.mkdir()
+    dataset = xr.Dataset(
+        {
+            "precipitation": (
+                "t",
+                np.array([1.0, 2.0, 3.0]),
+                {"units": "mm", "monthly_reducer": "sum"},
+            )
+        },
+        coords={"t": TIMES},
+    )
+    dataset.to_netcdf(climate / "aoi_monthly.nc")
+
+    app = run_app()
+    assert "Climate series · AOI" in [s.value for s in app.subheader]
+    options = [option for box in app.selectbox for option in box.options]
+    assert "chirps_monthly · precipitation" in options
 
 
 def test_app_warns_when_class_rasters_are_missing(project):
