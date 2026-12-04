@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import plotly.colors
 import plotly.graph_objects as go
 import rioxarray  # noqa: F401
 import streamlit as st
@@ -173,6 +174,56 @@ def _count_slice(count_path: Path, chosen: object) -> xr.DataArray | None:
         return matching_count_slice(dataset, count_path.stem, np.datetime64(chosen, "ns"))
 
 
+def _category_legend(data: xr.DataArray) -> dict[int, str] | None:
+    """Class names from a ``code=label;...`` legend attribute, or None for continuous data."""
+    raw = data.attrs.get("legend")
+    if not raw:
+        return None
+    return {int(code): label for code, label in (item.split("=", 1) for item in raw.split(";"))}
+
+
+def _categorical_heatmap(
+    data: xr.DataArray, title: str, categories: dict[int, str]
+) -> go.Figure:
+    x_name, y_name = data.dims[1], data.dims[0]
+    codes = sorted(categories)
+    palette = plotly.colors.qualitative.Set3
+    lower, upper = codes[0] - 0.5, codes[-1] + 0.5
+    band_colors = {code: palette[index % len(palette)] for index, code in enumerate(codes)}
+    stops = []
+    for code in range(codes[0], codes[-1] + 1):
+        color = band_colors.get(code, "#ffffff")
+        start = (code - 0.5 - lower) / (upper - lower)
+        end = (code + 0.5 - lower) / (upper - lower)
+        stops += [[start, color], [end, color]]
+    figure = go.Figure(
+        go.Heatmap(
+            x=data[x_name].values,
+            y=data[y_name].values,
+            z=np.asarray(data.values),
+            zmin=lower,
+            zmax=upper,
+            colorscale=stops,
+            colorbar={
+                "title": "",
+                "tickmode": "array",
+                "tickvals": codes,
+                "ticktext": [categories[code] for code in codes],
+                "thickness": 18,
+            },
+            hovertemplate=f"{x_name}=%{{x}}<br>{y_name}=%{{y}}<br>%{{z}}<extra></extra>",
+        )
+    )
+    figure.update_layout(
+        title=title,
+        xaxis_title=x_name,
+        yaxis_title=y_name,
+        margin={"l": 20, "r": 20, "t": 50, "b": 20},
+    )
+    figure.update_yaxes(scaleanchor="x", scaleratio=1)
+    return figure
+
+
 def _heatmap(
     data: xr.DataArray,
     title: str,
@@ -181,6 +232,9 @@ def _heatmap(
     colorscale: str = "Viridis",
     limits: tuple[float, float] | None = None,
 ) -> go.Figure:
+    categories = _category_legend(data)
+    if categories:
+        return _categorical_heatmap(data, title, categories)
     x_name, y_name = data.dims[1], data.dims[0]
     values = np.asarray(data.values)
     zmin, zmax = limits if limits is not None else (None, None)
