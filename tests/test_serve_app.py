@@ -598,3 +598,41 @@ def test_variable_help_falls_back_to_netcdf_attribute(project):
     app = run_app()
     app.selectbox[0].select(Path("data/derived/s2_l2a_monthly")).run()
     assert variable_selectbox(app).help == "Normalized difference vegetation index."
+
+
+def test_app_shows_vector_layers_over_the_aoi(project):
+    import zipfile
+
+    gpd = pytest.importorskip("geopandas")
+    from shapely.geometry import Point
+
+    src = project / "src"
+    src.mkdir()
+    gpd.GeoDataFrame(
+        {"NAPPES": ["Eocene"]}, geometry=[Point(-16.3, 12.9)], crs="EPSG:4326",
+    ).to_file(src / "forages.shp")
+    archive = project / "data" / "raw" / "layers.zip"
+    archive.parent.mkdir(parents=True)
+    with zipfile.ZipFile(archive, "w") as z:
+        for part in src.iterdir():
+            z.write(part, f"RESSOURCES EN EAU/{part.name}")
+    aoi = project / "data" / "aoi" / "box.geojson"
+    aoi.parent.mkdir(parents=True)
+    aoi.write_text(json.dumps({
+        "type": "Feature", "properties": {},
+        "geometry": {"type": "Polygon", "coordinates": [[
+            [-16.4, 12.85], [-16.2, 12.85], [-16.2, 13.0], [-16.4, 13.0], [-16.4, 12.85]]]},
+    }))
+    config = project / "config" / "vectors"
+    config.mkdir(parents=True)
+    (config / "boreholes.yaml").write_text(
+        "name: boreholes\n"
+        f"aoi:\n  geojson: {aoi.relative_to(project)}\n"
+        "kind: point\ndate: '2007'\n"
+        "source:\n  archive: data/raw/layers.zip\n"
+        "  member: RESSOURCES EN EAU/forages.shp\n"
+        "legend:\n  column: NAPPES\n  table: aquifer\n"
+    )
+    app = run_app()
+    assert "Vector layers · AOI" in [sub.value for sub in app.subheader]
+    assert len(app.multiselect(key="vector_layers").value) == 1

@@ -16,7 +16,7 @@ from soberana_toolkit.serve.catalog import (
     spatial_coordinates,
     spatial_variables,
 )
-from soberana_toolkit.serve.statistics import (
+from soberana_toolkit.serve.scl_statistics import (
     _histogram_edges,
     _weighted_median,
     cluster_class_statistics,

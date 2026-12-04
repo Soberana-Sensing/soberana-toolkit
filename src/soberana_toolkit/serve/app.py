@@ -9,7 +9,14 @@ import plotly.graph_objects as go
 import rioxarray  # noqa: F401
 import streamlit as st
 import xarray as xr
+import yaml
 
+from soberana_toolkit.geosenegal.vectors import (
+    VectorLayer,
+    aoi_bounds,
+    layer_from_config,
+    vector_figure,
+)
 from soberana_toolkit.serve.catalog import (
     NETCDF_LOCK,
     discover_dataset_variables,
@@ -22,7 +29,7 @@ from soberana_toolkit.serve.catalog import (
     spatial_coordinates,
     spatial_variables,
 )
-from soberana_toolkit.serve.statistics import (
+from soberana_toolkit.serve.scl_statistics import (
     ALL_PIXELS,
     SCL_CLASS_STYLES,
     all_pixel_series,
@@ -77,6 +84,12 @@ def _cached_all_pixel_series(
 ) -> tuple[list[str], np.ndarray]:
     with open_netcdf(product_path) as dataset:
         return all_pixel_series(dataset[variable])
+
+
+@st.cache_data(show_spinner="Reading vector layer...")
+def _cached_vector_layer(config_path: str, signature: tuple[int, int]) -> VectorLayer:
+    cfg = yaml.safe_load(Path(config_path).read_text())
+    return layer_from_config(cfg, Path("."))
 
 
 @st.cache_data(show_spinner=False)
@@ -686,6 +699,30 @@ for index in range(n_plots):
                 key=f"histogram_{index}",
             )
 
+
+vector_configs = {path.stem: path for path in sorted(Path("config/vectors").glob("*.yaml"))}
+if vector_configs:
+    st.divider()
+    st.subheader("Vector layers · AOI")
+    chosen_layers = st.multiselect(
+        "Layers", list(vector_configs), default=list(vector_configs), key="vector_layers",
+    )
+    if chosen_layers:
+        first = yaml.safe_load(vector_configs[chosen_layers[0]].read_text())
+        layers = []
+        for layer_name in chosen_layers:
+            path = vector_configs[layer_name]
+            stat = path.stat()
+            layers.append(_cached_vector_layer(str(path), (stat.st_mtime_ns, stat.st_size)))
+        st.plotly_chart(
+            vector_figure(
+                layers,
+                aoi_bounds(Path(first["aoi"]["geojson"])),
+                f"Vector layers · {first['aoi']['geojson']}",
+            ),
+            width="stretch",
+            key="vector_plot",
+        )
 
 climate_paths = _aoi_monthly_paths(datasets)
 if climate_paths:

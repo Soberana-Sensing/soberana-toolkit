@@ -68,3 +68,40 @@ def test_points_and_lines_get_single_trace_with_date_in_name():
     ]
     assert figure.data[0].mode == "markers"
     assert figure.data[1].mode == "lines"
+
+
+def test_layer_from_config_reads_archive_and_labels_aquifers(tmp_path):
+    import json
+    import zipfile
+
+    from soberana_toolkit.geosenegal.vectors import aoi_bounds, layer_from_config
+
+    src = tmp_path / "src"
+    src.mkdir()
+    gpd.GeoDataFrame(
+        {"NOM": ["p1", "p2"], "NAPPES": ["Maastrichtien", "Eocene"]},
+        geometry=[shapely_geometry.Point(-16.3, 12.9), shapely_geometry.Point(-16.2, 12.95)],
+        crs="EPSG:4326",
+    ).to_file(src / "forages.shp")
+    archive = tmp_path / "ressources.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        for part in src.iterdir():
+            z.write(part, f"RESSOURCES EN EAU/{part.name}")
+    cfg = {
+        "name": "boreholes", "kind": "point", "date": "2007",
+        "source": {"archive": "ressources.zip", "member": "RESSOURCES EN EAU/forages.shp"},
+        "legend": {"column": "NAPPES", "table": "aquifer"},
+    }
+    layer = layer_from_config(cfg, tmp_path)
+    assert layer.gdf.crs.to_epsg() == 32628
+    assert layer.labels["Maastrichtien"] == "Maastrichtien (Maastrichtian)"
+    assert layer.column == "NAPPES"
+
+    aoi = tmp_path / "aoi.geojson"
+    aoi.write_text(json.dumps({
+        "type": "Feature", "properties": {},
+        "geometry": {"type": "Polygon", "coordinates": [[
+            [-16.4, 12.85], [-16.2, 12.85], [-16.2, 13.0], [-16.4, 13.0], [-16.4, 12.85]]]},
+    }))
+    minx, miny, maxx, maxy = aoi_bounds(aoi)
+    assert 300000 < minx < maxx < 400000 and 1400000 < miny < maxy < 1500000

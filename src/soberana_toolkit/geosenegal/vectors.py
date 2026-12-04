@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
+from pathlib import Path
 
 import geopandas as gpd
 import plotly.colors
 import plotly.graph_objects as go
+from pyproj import Transformer
 from shapely.geometry import LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon
+
+from soberana_toolkit.geosenegal.catalogue import read_shapefile
+from soberana_toolkit.geosenegal.legend import AQUIFER, OCCSOL, bilingual
+from soberana_toolkit.grid import geojson_bbox
+
+LEGENDS = {"aquifer": AQUIFER, "occsol": OCCSOL}
 
 
 @dataclass(frozen=True)
@@ -108,3 +117,29 @@ def vector_figure(
     )
     figure.update_yaxes(scaleanchor="x", scaleratio=1)
     return figure
+
+
+GRID_CRS = 32628
+
+
+def layer_from_config(cfg: dict, root: Path) -> VectorLayer:
+    """Build a layer from a ``config/vectors`` entry; archive paths are relative to ``root``."""
+    source = cfg["source"]
+    gdf = read_shapefile(root / source["archive"], source["member"]).to_crs(GRID_CRS)
+    legend = cfg.get("legend")
+    column = labels = None
+    if legend:
+        table = LEGENDS[legend["table"]]
+        column = legend["column"]
+        labels = {value: bilingual(value, table) for value in gdf[column].dropna().unique()}
+    return VectorLayer(
+        name=cfg["name"], gdf=gdf, kind=cfg["kind"], date=cfg["date"],
+        column=column, labels=labels,
+    )
+
+
+def aoi_bounds(geojson: Path) -> tuple[float, float, float, float]:
+    """AOI bounding box in the grid CRS, for ``vector_figure``."""
+    west, south, east, north = geojson_bbox(json.loads(Path(geojson).read_text()))
+    transformer = Transformer.from_crs("EPSG:4326", f"EPSG:{GRID_CRS}", always_xy=True)
+    return transformer.transform_bounds(west, south, east, north)
