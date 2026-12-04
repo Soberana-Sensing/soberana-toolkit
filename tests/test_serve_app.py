@@ -598,3 +598,23 @@ def test_variable_help_falls_back_to_netcdf_attribute(project):
     app = run_app()
     app.selectbox[0].select(Path("data/derived/s2_l2a_monthly")).run()
     assert variable_selectbox(app).help == "Normalized difference vegetation index."
+
+
+def test_app_names_categorical_classes_in_the_colorbar(project):
+    static = project / "data" / "derived" / "landcover"
+    static.mkdir()
+    codes = np.array([[1.0, 2.0, np.nan, 3.0]] * 3)
+    data = xr.DataArray(
+        codes, dims=("y", "x"), coords={"y": Y[:3], "x": X}, name="occsol",
+        attrs={"legend": "1=Savane (savanna);2=Forêt (forest);3=Mangrove (mangrove)"},
+    )
+    data.to_dataset().rio.write_crs("EPSG:32628").to_netcdf(static / "occsol.nc")
+    app = run_app()
+    app.selectbox(key="product_0").select(Path("data/derived/landcover")).run()
+    assert not app.exception and not app.warning, [w.value for w in app.warning]
+    specs = [json.loads(chart.proto.spec) for chart in app.get("plotly_chart")]
+    assert any(
+        "Forêt (forest)" in json.dumps(spec, ensure_ascii=False)
+        and "Mangrove (mangrove)" in json.dumps(spec, ensure_ascii=False)
+        for spec in specs
+    )
