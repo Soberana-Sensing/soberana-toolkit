@@ -35,6 +35,9 @@ serve = [
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"soberana_toolkit.serve.assets" = ["*.png"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

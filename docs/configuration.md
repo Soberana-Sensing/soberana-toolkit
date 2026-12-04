@@ -148,6 +148,13 @@ Reprojection to the grid always happens, whatever is set here: CRS, resolution, 
 come from the grid file. It is the last spatial step, after masking, index arithmetic and
 temporal aggregation, so the composite is built at native resolution and resampled once.
 
+The commented block in the example config documents the three knobs, it does not disable them.
+Leaving `spatial` out keeps the defaults in the table above: `bilinear` for bands and indices,
+`average` for class fractions and counts, no AOI clip, no spatial window. Uncomment a key only to
+change one of those decisions. `aggregate_window` is a spatial mean on the composited values, so
+it blurs across field edges; it is unrelated to the SCL mask, which only removes cloudy pixels
+and their dilation.
+
 `average` is the default for class fractions and counts because they are continuous values once
 aggregated. A `near` reprojection would copy a single native value instead of averaging the
 native pixels under the grid pixel.
@@ -171,9 +178,18 @@ Checked periods are `day`, `week`, `dekad`, `month` and `year`, because they hav
 rule. `hour`, `season`, `tropical-season` and `decade` are not checked yet. Custom `intervals` are
 not supported by timelines either, so a dataset that uses them fails the check.
 
+A week is labelled by the Sunday that opens it, because that is what CDSE returns from
+`aggregate_temporal_period` with `period: week`. A timeline starting 2016-01-01 therefore begins
+at 2015-12-27, the Sunday of the week holding New Year's Day, not at the ISO Monday 2015-12-28.
+
 The browser reads the same timeline. Its time slider lists every period in the timeline, not only
 the periods present in the selected product. A period with no data shows a warning and an empty
 page, so switching products keeps the same date selected.
+
+Yearly products such as PRICOS sit on one step per season, at 1 January. That date is not in a
+weekly or monthly timeline, so the browser resolves the selected date to its season year instead
+of matching the date exactly. A product with a single step per year therefore opens for any date
+in that year.
 
 Copy `examples/config/timelines/monthly_2016_2025.yaml` as a starting point for a 2016-01-01 to
 2025-12-31 monthly project.
