@@ -4,6 +4,7 @@ Requires the ``serve`` extra; skipped when Streamlit or Plotly is not installed.
 """
 
 from datetime import date
+import json
 from pathlib import Path
 
 import numpy as np
@@ -218,6 +219,36 @@ def test_app_time_slider_changes_selected_date(project):
     app.select_slider[0].set_value(date(2024, 3, 1)).run()
     assert not app.exception
     assert "Date: 2024-03-01" in [c.value for c in app.caption]
+
+
+def test_app_shows_temporal_composite_above_date(project):
+    metadata = {
+        "temporal": {"period": "month", "reducer": "median"},
+        "time_start": "2024-01-01",
+        "time_end": "2024-03-31",
+    }
+    (project / "data" / "derived" / "s2_l2a_monthly" / "run_metadata.json").write_text(
+        json.dumps(metadata)
+    )
+    app = run_app()
+    captions = [c.value for c in app.caption]
+    assert "Composite: monthly median, 2024-01-01 to 2024-03-31" in captions
+    assert captions.index("Composite: monthly median, 2024-01-01 to 2024-03-31") < captions.index(
+        "Date: 2024-01-01"
+    )
+
+
+def test_app_falls_back_to_timeline_for_composite(project):
+    (project / "config" / "timelines").mkdir(parents=True)
+    (project / "config" / "timelines" / "monthly_2024.yaml").write_text(
+        "name: monthly_2024\nperiod: month\nstart: 2024-01-01\nend: 2024-03-31\n"
+    )
+    (project / "config" / "datasets").mkdir()
+    (project / "config" / "datasets" / "s2_l2a_monthly.yaml").write_text(
+        "name: s2_l2a_monthly\ntimeline: monthly_2024\n"
+    )
+    app = run_app()
+    assert "Composite: monthly, 2024-01-01 to 2024-03-31" in [c.value for c in app.caption]
 
 
 def test_app_warns_when_class_rasters_are_missing(project):

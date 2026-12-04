@@ -15,6 +15,7 @@ from soberana_toolkit.serve.catalog import (
     discover_dataset_variables,
     discover_datasets,
     load_dataset_timeline,
+    load_run_metadata,
     load_variable_description,
     matching_count_slice,
     open_netcdf,
@@ -488,6 +489,35 @@ def _find(datasets: list[Path], name: str) -> Path | None:
     return next((path for path in datasets if path.name == name), None)
 
 
+_PERIOD_LABELS = {
+    "day": "daily", "week": "weekly", "dekad": "dekadal", "month": "monthly", "year": "annual",
+}
+
+
+def _composite_caption(dataset_dir: Path) -> str | None:
+    """Describe the temporal composite recorded for one dataset, if it has one."""
+    metadata = load_run_metadata(dataset_dir) or {}
+    temporal = metadata.get("temporal") or {}
+    timeline = load_dataset_timeline(dataset_dir.name)
+    reducer = temporal.get("reducer")
+    period = temporal.get("period") or (timeline.period if timeline else None)
+    if temporal.get("intervals"):
+        description = f"{reducer} over custom intervals" if reducer else "custom intervals"
+    elif period:
+        description = " ".join(
+            part for part in (_PERIOD_LABELS.get(period, period), reducer) if part
+        )
+    else:
+        return None
+    if timeline is not None:
+        start, end = str(timeline.start), str(timeline.end)
+    else:
+        start, end = metadata.get("time_start"), metadata.get("time_end")
+    if start and end:
+        description += f", {start} to {end}"
+    return f"Composite: {description}"
+
+
 st.set_page_config(page_title="Soberana Toolkit", page_icon=str(ICON), layout="wide")
 
 data_root = Path("data/derived")
@@ -515,6 +545,9 @@ with st.sidebar:
         chosen = st.select_slider("Date", options=date_options, format_func=str)
 
 st.title("Soberana Toolkit")
+composite = _composite_caption(anchor)
+if composite:
+    st.caption(composite)
 st.caption(f"Date: {chosen}")
 
 for index in range(n_plots):
