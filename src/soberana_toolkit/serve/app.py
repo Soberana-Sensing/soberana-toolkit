@@ -23,7 +23,9 @@ from soberana_toolkit.serve.catalog import (
     spatial_variables,
 )
 from soberana_toolkit.serve.statistics import (
+    ALL_PIXELS,
     SCL_CLASS_STYLES,
+    all_pixel_series,
     fractional_class_statistics,
 )
 from soberana_toolkit.timeline import expected_period_starts
@@ -34,6 +36,10 @@ PLOT_COUNTS = (1, 2, 4, 6, 8)
 MAX_LAG = 6
 TOP_N = 10
 ICON = Path(__file__).with_name("assets") / "favicon.png"
+
+
+def _class_label(name: str) -> str:
+    return "None (all pixels)" if name == ALL_PIXELS else SCL_CLASS_STYLES[name][0]
 
 
 @st.cache_data(show_spinner="Calculating SCL-class statistics...")
@@ -63,6 +69,14 @@ def _cached_scl_class_statistics(
             time_index=time_index,
             include_histograms=include_histograms,
         )
+
+
+@st.cache_data(show_spinner="Calculating all-pixel series...")
+def _cached_all_pixel_series(
+    product_path: str, variable: str, product_signature: tuple[int, int]
+) -> tuple[list[str], np.ndarray]:
+    with open_netcdf(product_path) as dataset:
+        return all_pixel_series(dataset[variable])
 
 
 @st.cache_data(show_spinner=False)
@@ -299,9 +313,15 @@ def _on_same_lattice(a: np.ndarray, b: np.ndarray) -> bool:
     if a.size < 2 or b.size < 2:
         return a.size == b.size
     step = abs(a[1] - a[0])
+    if step == 0:
+        return bool(np.allclose(a, a[0]) and np.allclose(b, a[0]))
+    # Compare step counts with a tolerance: float subtraction makes .05-degree steps land
+    # just short of an integer, and a modulo test then rejects the grid against itself.
+    a_steps = (a - a[0]) / step
+    b_steps = (b - a[0]) / step
     return bool(
-        np.allclose(((a - a[0]) / step) % 1, 0, atol=1e-6)
-        and np.allclose(((b - a[0]) / step) % 1, 0, atol=1e-6)
+        np.allclose(a_steps, np.round(a_steps), atol=1e-6)
+        and np.allclose(b_steps, np.round(b_steps), atol=1e-6)
     )
 
 
@@ -371,6 +391,8 @@ def _class_series(
     class_signatures: tuple,
     class_name: str,
 ) -> tuple[list, np.ndarray]:
+    if class_name == ALL_PIXELS:
+        return _cached_all_pixel_series(product_path, variable, signature)
     stats = _cached_scl_class_statistics(
         product_path, variable, signature, class_signatures,
         time_index=None, include_histograms=False,
@@ -988,8 +1010,9 @@ if len(pair_choices) == 2:
 
 st.divider()
 st.subheader("Time series pair · AOI")
-if s2 is None or not class_files or missing_class_names:
-    st.info(f"Time series need the SCL class rasters in {S2_NAME}.")
+timeseries_datasets = _timeseries_datasets(datasets)
+if not timeseries_datasets:
+    st.info("No temporal datasets with non-SCL variables were found.")
 else:
     class_signatures = tuple(
         (name, str(path), path.stat().st_mtime_ns, path.stat().st_size)
@@ -997,19 +1020,21 @@ else:
     )
     class_name = st.selectbox(
         "SCL class",
-        [name for name in SCL_CLASS_STYLES if name in class_files],
-        format_func=lambda name: SCL_CLASS_STYLES[name][0],
+        [*(name for name in SCL_CLASS_STYLES if name in class_files), ALL_PIXELS],
+        format_func=_class_label,
         key="ts_class",
+        help="Water, Soil and Vegetation weight pixels by the SCL fractions, so the product "
+        "must share the Sentinel-2 grid. None takes the median over every valid pixel on the "
+        "product's own grid, which lets coarse products such as CHIRPS be compared.",
     )
-    timeseries_datasets = _timeseries_datasets(datasets)
-    if not timeseries_datasets:
-        st.info("No temporal datasets with non-SCL variables were found.")
+    if not class_files:
+        st.caption(
+            f"No SCL class rasters in {S2_NAME}; only the all-pixel series is available."
+        )
     ts_columns = st.columns(2)
     ts_choices = {}
     for column, side in ((ts_columns[0], "X"), (ts_columns[1], "Y")):
         with column:
-            if not timeseries_datasets:
-                continue
             product = st.selectbox(
                 f"{side} product",
                 timeseries_datasets,
@@ -1116,7 +1141,10 @@ else:
                 )
             )
             figure.update_layout(
-                title=f"Fraction-weighted median · {SCL_CLASS_STYLES[class_name][0]} · {mode.lower()}",
+                title=(
+                    f"{'All-pixel' if class_name == ALL_PIXELS else 'Fraction-weighted'} median · "
+                    f"{_class_label(class_name)} · {mode.lower()}"
+                ),
                 yaxis={"title": axis_title},
                 margin={"l": 20, "r": 20, "t": 50, "b": 20},
             )
@@ -1167,7 +1195,7 @@ else:
                 st.markdown(
                     f"**Top {TOP_N} correlated pairs across all temporal variables** · ranked "
                     "by |Pearson r| · "
-                    f"{SCL_CLASS_STYLES[class_name][0]} · {mode.lower()}"
+                    f"{_class_label(class_name)} · {mode.lower()}"
                 )
                 for lag, tab in enumerate(
                     st.tabs([f"Lag {lag}" for lag in range(MAX_LAG + 1)])

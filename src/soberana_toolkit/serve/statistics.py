@@ -12,6 +12,7 @@ SCL_CLASS_STYLES = {
     "scl_soil": ("Soil", "#9a6b3f"),
     "scl_vegetation": ("Vegetation", "#399447"),
 }
+ALL_PIXELS = "all_pixels"
 _TIME_DIMS = ("t", "time")
 
 
@@ -105,6 +106,26 @@ def fractional_class_statistics(
         "times": [str(times[index])[:10] for index in time_indices],
         "classes": classes,
     }
+
+
+def all_pixel_series(values: xr.DataArray) -> tuple[list[str], np.ndarray]:
+    """Per-slice spatial median over every finite pixel.
+
+    No SCL mask, so the raster stays on its own grid and products on different
+    lattices can each produce a series independently.
+    """
+    time_dim = next((name for name in _TIME_DIMS if name in values.dims), None)
+    if time_dim is None:
+        raise ValueError("time series require a temporal variable")
+    medians = np.full(values.sizes[time_dim], np.nan)
+    for index in range(medians.size):
+        value_slice = _spatial_slice(values.isel({time_dim: index}, drop=True))
+        finite = np.asarray(value_slice.values, dtype=float)
+        finite = finite[np.isfinite(finite)]
+        if finite.size:
+            medians[index] = float(np.median(finite))
+    times = [str(value)[:10] for value in values[time_dim].values]
+    return times, medians
 
 
 def cluster_class_statistics(
