@@ -74,9 +74,18 @@ def test_month_period_starts_snap_to_the_containing_month():
     assert starts == [date(2024, 1, 1), date(2024, 2, 1), date(2024, 3, 1)]
 
 
-def test_week_period_starts_align_to_monday():
+def test_week_period_starts_align_to_sunday_start():
+    # CDSE labels a week by the Sunday that opens it; the week holding 2024-01-03 starts 2023-12-31.
     starts = expected_period_starts(timeline("week", "2024-01-03", "2024-01-16"))
-    assert starts == [date(2024, 1, 1), date(2024, 1, 8), date(2024, 1, 15)]
+    assert starts == [date(2023, 12, 31), date(2024, 1, 7), date(2024, 1, 14)]
+
+
+def test_week_period_starts_match_observed_cdse_axis():
+    # Axis copied from a CDSE S2 weekly run filtered to 2016-01-01 .. 2025-12-31.
+    starts = expected_period_starts(timeline("week", "2016-01-01", "2025-12-31"))
+    assert len(starts) == 523
+    assert starts[0] == date(2015, 12, 27)
+    assert starts[-1] == date(2025, 12, 28)
 
 
 def test_dekad_period_starts_use_days_1_11_21():

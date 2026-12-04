@@ -25,8 +25,13 @@ X = 500015 + np.arange(4) * 30.0
 Y = 999985 - np.arange(3) * 30.0
 
 
-def write_monthly(path: Path, name: str, values: np.ndarray, attrs: dict | None = None):
-    da = xr.DataArray(values, dims=("t", "y", "x"), coords={"t": TIMES, "y": Y, "x": X}, name=name)
+def write_monthly(
+    path: Path, name: str, values: np.ndarray, attrs: dict | None = None, times=None
+):
+    da = xr.DataArray(
+        values, dims=("t", "y", "x"), coords={"t": TIMES if times is None else times, "y": Y, "x": X},
+        name=name,
+    )
     da.attrs.update(attrs or {})
     da.to_dataset().rio.write_crs("EPSG:32628").to_netcdf(path)
 
@@ -113,9 +118,90 @@ def test_app_one_plot_switches_to_temporal_product(project):
     assert not app.error
 
 
+def test_app_each_plot_has_a_side_histogram(project):
+    app = run_app()
+    assert len(panel_plots(app)) == 1
+    assert len([p for p in app.get("plotly_chart") if (p.key or "").startswith("histogram_")]) == 1
+    app.radio(key="n_plots").set_value(2).run()
+    assert not app.exception
+    assert len(panel_plots(app)) == 2
+    assert len([p for p in app.get("plotly_chart") if (p.key or "").startswith("histogram_")]) == 2
+
+
+def test_app_masks_values_outside_possible_range(project):
+    path = project / "data" / "derived" / "s2_l2a_monthly" / "NDVI.nc"
+    with xr.open_dataset(path) as dataset:
+        values = dataset["NDVI"].values.copy()
+    values[0, 0, 0] = 5.0
+    write_monthly(
+        path, "NDVI", values,
+        {"description": "Normalized difference vegetation index.", "units": "1"},
+    )
+    app = run_app()
+    app.selectbox[0].select(Path("data/derived/s2_l2a_monthly")).run()
+    assert not app.exception
+    assert "1 of 12 pixels (8.3%) outside possible range [-1, 1], masked as NaN." in [
+        c.value for c in app.caption
+    ]
+
+
+def test_app_reports_prico_clipping(project):
+    directory = project / "data" / "derived" / "prico"
+    directory.mkdir()
+    shape = (TIMES.size, Y.size, X.size)
+    attrs = {"valid_range": [0.0, 1.0], "clipped_pixels": [3, 0, 0]}
+    write_monthly(directory / "prico.nc", "prico", np.full(shape, 0.5), attrs)
+    write_monthly(directory / "paddy.nc", "paddy", np.zeros(shape), {"valid_range": [0.0, 1.0]})
+    app = run_app()
+    app.selectbox[0].select(Path("data/derived/prico")).run()
+    app.selectbox[1].select("prico").run()
+    assert not app.exception
+    assert "3 of 12 pixels (25.0%) had a raw PRICOS outside [0, 1] and were clipped when the file was generated." in [
+        c.value for c in app.caption
+    ]
+
+
+def test_app_resolves_an_annual_product_to_its_season(project):
+    """PRICOS is yearly: a monthly or weekly date must still open the season's slice."""
+    directory = project / "data" / "derived" / "prico"
+    directory.mkdir()
+    annual = np.array(["2024-01-01", "2025-01-01"], dtype="datetime64[ns]")
+    write_monthly(
+        directory / "prico.nc", "prico", np.full((2, Y.size, X.size), 0.5),
+        {"valid_range": [0.0, 1.0], "clipped_pixels": [0, 0]}, times=annual,
+    )
+    write_monthly(
+        directory / "paddy.nc", "paddy", np.zeros((2, Y.size, X.size)),
+        {"valid_range": [0.0, 1.0]}, times=annual,
+    )
+    app = run_app()
+    app.selectbox[0].select(Path("data/derived/prico")).run()
+    app.selectbox[1].select("prico").run()
+    app.select_slider[0].set_value(date(2024, 2, 1)).run()
+    assert not app.exception
+    assert not [w.value for w in app.warning if "no slice" in w.value]
+    assert len(panel_plots(app)) == 1
+
+
+def test_app_pairs_a_mostly_zero_static_share(project):
+    directory = project / "data" / "derived" / "wetness"
+    directory.mkdir()
+    values = np.zeros((Y.size, X.size))
+    values[0, 0] = 0.8
+    values[1, 1] = 1.0
+    xr.DataArray(
+        values, dims=("y", "x"), coords={"y": Y, "x": X}, name="wetness_scl"
+    ).to_dataset().rio.write_crs("EPSG:32628").to_netcdf(directory / "scl_water_frequency.nc")
+    app = run_app()
+    app.selectbox(key="stat_X_product").select(Path("data/derived/wetness")).run()
+    app.selectbox(key="stat_X_variable").select("wetness_scl").run()
+    assert not app.exception
+    assert "Pixels" in [metric.label for metric in app.metric]
+
+
 def test_app_plot_count_sets_grid_size(project):
     app = run_app()
-    app.radio[0].set_value(4).run()
+    app.radio(key="n_plots").set_value(4).run()
     assert not app.exception
     products = [s for s in app.selectbox if s.key and s.key.startswith("product_")]
     assert len(products) == 4
@@ -256,6 +342,18 @@ def test_app_pixel_pair_scatter_reports_statistics(project):
     assert app.metric[0].value == f"{Y.size * X.size:,}"
 
 
+def test_app_pixel_pair_can_skip_scaling(project):
+    app = run_app()
+    app.selectbox(key="stat_X_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="stat_Y_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="stat_Y_variable").select("scl_water").run()
+    app.checkbox(key="pair_scale").set_value(False).run()
+    assert not app.exception
+    labels = [m.label for m in app.metric[:4]]
+    assert labels == ["Pixels", "Pearson r", "Spearman ρ", "Slope (Y per X)"]
+    assert any("no outlier removal or scaling" in c.value for c in app.caption)
+
+
 def test_app_pixel_pair_refuses_different_grids(project):
     s1 = project / "data" / "derived" / "s1_grd_monthly"
     s1.mkdir()
@@ -268,6 +366,59 @@ def test_app_pixel_pair_refuses_different_grids(project):
     app = run_app()
     app.selectbox(key="stat_X_product").select(Path("data/derived/s1_grd_monthly")).run()
     assert any("different pixel grids" in w.value for w in app.warning)
+
+
+def test_app_time_series_products_exclude_static_datasets(project):
+    app = run_app()
+    for side in ("X", "Y"):
+        options = app.selectbox(key=f"ts_{side}_product").options
+        assert [Path(option).name for option in options] == ["s2_l2a_monthly"]
+
+
+def test_app_aoi_scan_ranks_a_known_lagged_pair(project):
+    times = np.array(
+        ["2024-01-01", "2024-02-01", "2024-03-01", "2024-04-01", "2024-05-01", "2024-06-01"],
+        dtype="datetime64[ns]",
+    )
+    monthly = project / "data" / "derived" / "s2_l2a_monthly"
+    shape = (times.size, Y.size, X.size)
+    lead = np.broadcast_to(np.array([1, 2, 4, 8, 16, 32])[:, None, None], shape)
+    follow = np.empty(shape)
+    follow[0] = 0.0
+    follow[1:] = lead[:-1]
+    write_monthly(monthly / "lead.nc", "lead", lead, times=times)
+    write_monthly(monthly / "follow.nc", "follow", follow, times=times)
+    for name, values in (
+        ("scl_water", np.full(shape, 0.5)),
+        ("scl_soil", np.full(shape, 0.2)),
+        ("scl_vegetation", np.full(shape, 0.3)),
+    ):
+        write_monthly(monthly / f"{name}.nc", name, values, times=times)
+
+    app = run_app()
+    app.radio(key="ts_mode").set_value("Raw").run()
+    app.button(key="ts_find").click().run()
+    assert not app.exception
+    assert [t.label for t in app.tabs] == [f"Lag {lag}" for lag in range(7)]
+    tables = [frame.value for frame in app.dataframe if "X (leads)" in frame.value.columns]
+    assert tables
+    lag1 = next(
+        table
+        for table in tables
+        if (table["X (leads)"] == "s2_l2a_monthly · lead").any()
+    )
+    row = lag1[lag1["X (leads)"] == "s2_l2a_monthly · lead"].iloc[0]
+    assert row["Y"] == "s2_l2a_monthly · follow"
+    assert row["Pearson r"] == pytest.approx(1.0)
+
+    # One year of data makes every anomaly zero: the ranking must follow the switch.
+    app.radio(key="ts_mode").set_value("Anomaly").run()
+    assert not app.exception
+    anomalies = [frame.value for frame in app.dataframe if "X (leads)" in frame.value.columns]
+    assert not anomalies
+    app.radio(key="ts_mode").set_value("Raw").run()
+    raw = [frame.value for frame in app.dataframe if "X (leads)" in frame.value.columns]
+    assert any((table["X (leads)"] == "s2_l2a_monthly · lead").any() for table in raw)
 
 
 def test_app_aoi_time_series_pair_reports_lags(project):
@@ -344,3 +495,39 @@ def test_netcdf_opens_wait_for_the_shared_lock(project):
         assert not finished.is_set()
     thread.join(timeout=30)
     assert finished.is_set()
+
+
+def test_app_is_titled_soberana_toolkit(project):
+    app = run_app()
+    assert [t.value for t in app.title] == ["Soberana Toolkit"]
+
+
+def variable_selectbox(app):
+    return next(s for s in app.selectbox if s.key and s.key.startswith("variable_"))
+
+
+def test_variable_help_comes_from_config(project):
+    config = project / "config" / "datasets"
+    config.mkdir(parents=True)
+    (config / "dem.yaml").write_text(
+        "name: dem\noutput:\n  descriptions:\n    elevation: 'Height above sea level from the project config.'\n"
+    )
+    app = run_app()
+    assert variable_selectbox(app).help == "Height above sea level from the project config."
+
+
+def test_variable_help_prefers_index_spec(project):
+    config = project / "config" / "datasets"
+    config.mkdir(parents=True)
+    (config / "dem.yaml").write_text(
+        "name: dem\nindices:\n  elevation:\n    formula: nir - red\n    description: 'From indices.'\n"
+        "output:\n  descriptions:\n    elevation: 'From output.'\n"
+    )
+    app = run_app()
+    assert variable_selectbox(app).help == "From indices."
+
+
+def test_variable_help_falls_back_to_netcdf_attribute(project):
+    app = run_app()
+    app.selectbox[0].select(Path("data/derived/s2_l2a_monthly")).run()
+    assert variable_selectbox(app).help == "Normalized difference vegetation index."

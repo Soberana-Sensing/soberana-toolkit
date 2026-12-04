@@ -78,8 +78,10 @@ def expected_period_starts(timeline: Timeline) -> list[date] | None:
     start, end = timeline.start, timeline.end
     if timeline.period == "day":
         return [start + timedelta(days=i) for i in range((end - start).days + 1)]
-    if timeline.period == "week":  # ISO weeks start on Monday
-        first = start - timedelta(days=start.weekday())
+    if timeline.period == "week":
+        # CDSE labels each week by its Sunday start, not by the ISO Monday: the week holding
+        # 2016-01-01 comes back as 2015-12-27 (observed 2026-12-03 in a weekly S2 product).
+        first = start - timedelta(days=(start.weekday() + 1) % 7)
         return [first + timedelta(weeks=i) for i in range(((end - first).days // 7) + 1)]
     if timeline.period == "year":
         return [date(y, 1, 1) for y in range(start.year, end.year + 1)]

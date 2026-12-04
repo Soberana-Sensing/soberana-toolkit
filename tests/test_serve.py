@@ -10,6 +10,7 @@ from soberana_toolkit.serve.catalog import (
     find_scene_count_product,
     find_valid_count_product,
     load_dataset_timeline,
+    load_variable_description,
     load_variable_formula,
     matching_count_slice,
     spatial_coordinates,
@@ -485,3 +486,16 @@ def test_load_dataset_timeline_returns_none_without_timeline_key(tmp_path, monke
     (configs / "s2_l2a_monthly.yaml").write_text("name: s2_l2a_monthly\n")
     monkeypatch.chdir(tmp_path)
     assert load_dataset_timeline("s2_l2a_monthly") is None
+
+
+def test_load_variable_description_precedence(tmp_path):
+    config = tmp_path / "dem.yaml"
+    config.write_text(
+        "name: dem\n"
+        "indices:\n  elevation:\n    formula: nir - red\n    description: 'Index description.'\n"
+        "output:\n  descriptions:\n    slope: 'Output description.'\n"
+    )
+    assert load_variable_description("dem", "elevation", tmp_path) == "Index description."
+    assert load_variable_description("dem", "slope", tmp_path) == "Output description."
+    assert load_variable_description("dem", "missing", tmp_path) is None
+    assert load_variable_description("absent", "slope", tmp_path) is None
