@@ -1,5 +1,6 @@
 """Discovery helpers for derived NetCDF products."""
 
+import json
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -100,6 +101,17 @@ def load_dataset_timeline(
     if not isinstance(timeline_name, str) or not timeline_name:
         return None
     return load_timeline(timeline_name)
+
+
+def load_run_metadata(dataset_dir: Path) -> dict | None:
+    """Load the run record written next to a dataset's products, if present."""
+    path = dataset_dir / "run_metadata.json"
+    if not path.is_file():
+        return None
+    data = json.loads(path.read_text())
+    if not isinstance(data, dict):
+        raise TypeError(f"{path}: expected a JSON object")
+    return data
 
 
 def find_valid_count_product(product: Path) -> Path | None:
