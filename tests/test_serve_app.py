@@ -396,6 +396,52 @@ def test_app_time_series_products_exclude_static_datasets(project):
         assert [Path(option).name for option in options] == ["s2_l2a_monthly"]
 
 
+def test_app_time_series_all_pixels_pairs_a_product_on_another_grid(project):
+    climate = project / "data" / "derived" / "chirps_monthly"
+    climate.mkdir()
+    coarse = np.array([10.0, 20.0, 30.0])
+    da = xr.DataArray(
+        np.broadcast_to(coarse[:, None, None], (TIMES.size, 3, 3)),
+        dims=("t", "y", "x"),
+        coords={
+            "t": TIMES,
+            "y": [12.875, 12.925, 12.975],
+            "x": [-16.375, -16.325, -16.275],
+        },
+        name="precipitation",
+        attrs={"units": "mm"},
+    )
+    da.to_dataset().to_netcdf(climate / "precipitation.nc")
+
+    app = run_app()
+    assert app.selectbox(key="ts_class").options == [
+        "Water", "Soil", "Vegetation", "None (all pixels)",
+    ]
+    app.selectbox(key="ts_class").select("None (all pixels)").run()
+    app.selectbox(key="ts_X_product").select(Path("data/derived/chirps_monthly")).run()
+    app.selectbox(key="ts_X_variable").select("precipitation").run()
+    app.radio(key="ts_mode").set_value("Raw").run()
+    assert not app.exception
+    assert not app.warning, [w.value for w in app.warning]
+    labels = [m.label for m in app.metric]
+    start = labels.index("Months")
+    assert app.metric[start].value == str(TIMES.size)
+
+
+def test_app_time_series_scl_class_still_uses_fraction_weighting(project):
+    app = run_app()
+    app.selectbox(key="ts_class").select("Water").run()
+    assert not app.exception
+    app.selectbox(key="ts_Y_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="ts_Y_variable").select("NDVI").run()
+    app.radio(key="ts_mode").set_value("Raw").run()
+    assert not app.exception
+    assert not app.warning
+    labels = [m.label for m in app.metric]
+    start = labels.index("Months")
+    assert app.metric[start].value == str(TIMES.size)
+
+
 def test_app_aoi_scan_ranks_a_known_lagged_pair(project):
     times = np.array(
         ["2024-01-01", "2024-02-01", "2024-03-01", "2024-04-01", "2024-05-01", "2024-06-01"],
