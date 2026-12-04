@@ -257,7 +257,7 @@ def _requested_output_bands(cfg: dict) -> list[str]:
 def _output_descriptions(cfg: dict) -> dict[str, str]:
     base = {name: spec["description"] for name, spec in (cfg.get("derived") or {}).items()
             if spec.get("description")}
-    base.update((cfg["output"].get("descriptions") or {}))
+    base.update(cfg["output"].get("descriptions") or {})
     base.setdefault("n_valid", N_VALID_DESCRIPTION)
     orbit_name = {"asc": "ascending", "desc": "descending"}
     return {f"{name}_{sfx}": f"{text} Orbit direction: {orbit_name[sfx]}."
