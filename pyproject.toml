@@ -31,6 +31,10 @@ serve = [
     "scikit-learn>=1.4",
     "streamlit>=1.49",
 ]
+geosenegal = [
+    "geopandas>=1.0",
+    "pyogrio>=0.9",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
