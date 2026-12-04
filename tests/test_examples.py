@@ -7,8 +7,7 @@ import yaml
 from conftest import OfflineConnection
 
 from soberana_toolkit.grid import load_grid
-from soberana_toolkit.openeo import dem_glo30_processing, s1_grd_processing
-from soberana_toolkit.openeo import s2_l2a_processing
+from soberana_toolkit.openeo import dem_glo30_processing, s1_grd_processing, s2_l2a_processing
 from soberana_toolkit.openeo.s2_l2a_processing import _requested_output_bands
 from soberana_toolkit.project import load_project
 from soberana_toolkit.verify import check_dataset_config, check_project, load_dataset_configs, main

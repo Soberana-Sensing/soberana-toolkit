@@ -216,7 +216,7 @@ def main(argv: list[str] | None = None) -> None:
     cfg = load_config(args.config)
     try:
         ee.Initialize(project=cfg["ee_project"])
-    except Exception:
+    except ee.EEException:
         ee.Authenticate()
         ee.Initialize(project=cfg["ee_project"])
     for name, path in build(cfg, ee).items():

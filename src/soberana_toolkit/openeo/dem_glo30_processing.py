@@ -126,7 +126,7 @@ def build_cube(cfg: dict, conn, grid: Grid):
     _check(resample_method, RESAMPLE_METHODS, "spatial.resample.method")
     border = terrain.get("border", 0)
     if not isinstance(border, int) or isinstance(border, bool):
-        raise ValueError(f"terrain.border must be an integer fill value, got {border!r}")
+        raise TypeError(f"terrain.border must be an integer fill value, got {border!r}")
 
     tpis = tpi_names(terrain)
     tpi_px = {name: max(1, round(r / res)) for name, r in tpis.items()}
@@ -197,7 +197,7 @@ def build_cube(cfg: dict, conn, grid: Grid):
 
 # ---------------------------------------------------------------- outputs
 def _output_descriptions(cfg: dict) -> dict[str, str]:
-    descriptions = dict((cfg["output"].get("descriptions") or {}))
+    descriptions = dict(cfg["output"].get("descriptions") or {})
     for name, radius in tpi_names((cfg.get("processing") or {}).get("terrain") or {}).items():
         descriptions.setdefault(
             name,
