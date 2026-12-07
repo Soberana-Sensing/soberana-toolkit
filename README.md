@@ -68,10 +68,35 @@ Install the toolkit into the consuming project's environment:
 ```sh
 python -m pip install -e /path/to/soberana-toolkit            # core
 python -m pip install -e "/path/to/soberana-toolkit[serve]"   # + the browser
+python -m pip install -e "/path/to/soberana-toolkit[hydrology]" # + HAND processing
 ```
 
 Python 3.10 or later. Core dependencies are openEO, xarray, rioxarray, netCDF4, pyproj, NumPy,
-and PyYAML. The `serve` extra adds Streamlit and Plotly.
+and PyYAML. The `serve` extra adds Streamlit and Plotly; `hydrology` adds PyFlwDir.
+
+## HAND from a DEM
+
+The HAND command accepts a static NetCDF elevation raster on a projected metre grid. It fills
+depressions, derives D8 flow directions and upstream area, marks channel cells above a chosen
+upstream-area threshold, then measures elevation above the first downstream channel cell. The
+output contains `HAND`, `channel_mask`, `upstream_area_km2`, and `conditioning_delta_m`.
+Valid-data edges are treated as outlets, so use a buffered DEM rather than one clipped to the AOI.
+By default all depressions are filled; `--max-fill-depth-m` leaves deeper depressions unresolved.
+Pass `--clip-aoi` with the original GeoJSON to route over the buffer but write results clipped to
+the AOI. Use `--overwrite` to replace an existing output.
+
+For the Copernicus GLO-30 DEM with source acquisitions from 2011–2015, for example:
+
+```sh
+python -m soberana_toolkit.hydrology.hand \
+  data/interim/hand/dem_buffer.nc data/derived/terrain/HAND.nc \
+  --variable dem --elevation-units m --stream-threshold-km2 0.5 \
+  --clip-aoi data/aoi/site.geojson --overwrite
+```
+
+The `0.5 km2` stream threshold is illustrative, not a recommended cutoff. Choose it for the
+consuming project and inspect the output channel mask and conditioning delta before interpreting
+HAND values. Depression filling follows Wang and Liu (2006); HAND follows downstream D8 paths.
 
 ## Project layout
 

@@ -22,9 +22,13 @@ dependencies = [
 dev = [
     "pytest>=8",
     "ruff>=0.6",
+    "pyflwdir>=0.5.12",
 ]
 gee = [
     "earthengine-api>=1.7",
+]
+hydrology = [
+    "pyflwdir>=0.5.12",
 ]
 serve = [
     "plotly>=5.20",
