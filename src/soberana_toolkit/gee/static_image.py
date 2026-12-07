@@ -1,0 +1,254 @@
+"""Export one static Google Earth Engine image onto a consuming project's named grid."""
+
+import argparse
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+import rioxarray  # noqa: F401
+import xarray as xr
+import yaml
+
+from soberana_toolkit.gee.dynamic_world import lattice, pixel_centres
+from soberana_toolkit.grid import geojson_bbox, load_grid, snap_extent
+from soberana_toolkit.openeo.s2_l2a_processing import get_aoi
+
+RESAMPLING = {"near", "bilinear", "bicubic"}
+NODATA = -9999.0
+
+
+def _env_value(value: str, key: str) -> str:
+    expanded = os.path.expandvars(value)
+    if "${" in expanded or not expanded:
+        name = value.strip("${}") if value.startswith("${") else value
+        raise KeyError(f"{key}: environment variable {name} is not set")
+    return expanded
+
+
+def load_config(path: Path) -> dict:
+    data = yaml.safe_load(path.read_text()) or {}
+    if not isinstance(data, dict):
+        raise TypeError(f"{path}: expected a YAML mapping")
+    source = data.get("source") or {}
+    for key in ("asset_id", "band", "ee_project", "source_window", "units", "native_resolution"):
+        if not source.get(key):
+            raise KeyError(f"{path}: source.{key} is required")
+    if not data.get("grid") or "aoi" not in data:
+        raise KeyError(f"{path}: grid and aoi are required")
+    output = data.get("output") or {}
+    if not output.get("dir"):
+        raise KeyError(f"{path}: output.dir is required")
+    name = str(data.get("name", path.stem))
+    variable = str(output.get("variable", source["band"]))
+    valid_mask = str(output.get("valid_mask", "valid_mask"))
+    if variable == valid_mask:
+        raise ValueError(f"{path}: output.variable and output.valid_mask must differ")
+
+    resampling = str((data.get("processing") or {}).get("resample", "near"))
+    if resampling not in RESAMPLING:
+        raise ValueError(f"{path}: processing.resample must be one of {sorted(RESAMPLING)}")
+    masked_values = source.get("masked_values") or []
+    if not isinstance(masked_values, list):
+        raise TypeError(f"{path}: source.masked_values must be a list")
+    if any(not isinstance(value, (int, float)) or isinstance(value, bool) for value in masked_values):
+        raise TypeError(f"{path}: source.masked_values must contain numbers")
+
+    output_file = str(output.get("file", f"{name}.nc"))
+    if Path(output_file).name != output_file:
+        raise ValueError(f"{path}: output.file must be a filename, not a path")
+    native_resolution = float(source["native_resolution"])
+    if not np.isfinite(native_resolution) or native_resolution <= 0:
+        raise ValueError(f"{path}: source.native_resolution must be positive")
+    return {
+        "name": name,
+        "grid": str(data["grid"]),
+        "aoi": data["aoi"],
+        "asset_id": str(source["asset_id"]),
+        "band": str(source["band"]),
+        "ee_project": _env_value(str(source["ee_project"]), "source.ee_project"),
+        "provider": source.get("provider"),
+        "citation": source.get("citation"),
+        "license": source.get("license"),
+        "source_window": str(source["source_window"]),
+        "acquisition_date": str(source.get("acquisition_date", "no date published")),
+        "native_resolution": native_resolution,
+        "units": str(source["units"]),
+        "description": str(source.get("description", "")),
+        "masked_values": [float(value) for value in masked_values],
+        "resampling": resampling,
+        "variable": variable,
+        "valid_mask": valid_mask,
+        "output_dir": str(output["dir"]),
+        "output_file": output_file,
+    }
+
+
+def image_for_grid(ee, cfg: dict, grid, grid_info: dict):
+    """Mask sentinels, then reproject the image and validity mask to the exact grid."""
+    source = ee.Image(cfg["asset_id"]).select(cfg["band"])
+    valid = source.mask()
+    for value in cfg["masked_values"]:
+        valid = valid.And(source.neq(value))
+
+    transform = [
+        grid.resolution, 0, grid_info["translate_x"],
+        0, -grid.resolution, grid_info["translate_y"],
+    ]
+    target_valid = valid.unmask(0).reproject(
+        crs=grid.crs_label, crsTransform=transform
+    )
+    elevation = source.updateMask(valid)
+    if cfg["resampling"] != "near":
+        elevation = elevation.resample(cfg["resampling"])
+    elevation = (
+        elevation.reproject(crs=grid.crs_label, crsTransform=transform)
+        .updateMask(target_valid)
+        .unmask(NODATA)
+        .rename(cfg["variable"])
+    )
+    mask = target_valid.toByte().rename(cfg["valid_mask"])
+    return ee.Image.cat([elevation, mask])
+
+
+def fetch_image(ee, image, grid_info: dict, crs: str, cfg: dict) -> tuple[np.ndarray, np.ndarray]:
+    request = {
+        "expression": image,
+        "fileFormat": "NUMPY_NDARRAY",
+        "grid": {
+            "dimensions": {"width": grid_info["width"], "height": grid_info["height"]},
+            "affineTransform": {
+                "scaleX": grid_info["scale"],
+                "shearX": 0,
+                "translateX": grid_info["translate_x"],
+                "shearY": 0,
+                "scaleY": -grid_info["scale"],
+                "translateY": grid_info["translate_y"],
+            },
+            "crsCode": crs,
+        },
+    }
+    data = ee.data.computePixels(request)
+    elevation = np.asarray(data[cfg["variable"]], dtype=float)[::-1]
+    valid = np.asarray(data[cfg["valid_mask"]], dtype=float)[::-1] > 0
+    return np.where(valid, elevation, np.nan), valid
+
+
+def assemble(
+    cfg: dict,
+    elevation: np.ndarray,
+    valid: np.ndarray,
+    x: np.ndarray,
+    y: np.ndarray,
+    crs: str,
+) -> xr.Dataset:
+    return xr.Dataset(
+        {
+            cfg["variable"]: (("y", "x"), elevation.astype("float32"), {
+                "long_name": cfg["variable"],
+                "units": cfg["units"],
+                "description": cfg["description"],
+                "source_band": cfg["band"],
+            }),
+            cfg["valid_mask"]: (("y", "x"), valid.astype("uint8"), {
+                "long_name": "valid source pixels",
+                "units": "1",
+                "legend": "0=invalid;1=valid",
+                "description": (
+                    "One where the Earth Engine source mask is valid and no configured "
+                    "masked sentinel value was present."
+                ),
+            }),
+        },
+        coords={"y": y, "x": x},
+        attrs={
+            "source": cfg["asset_id"],
+            "source_window": cfg["source_window"],
+            "acquisition_date": cfg["acquisition_date"],
+            "native_resolution": cfg["native_resolution"],
+            "provider": cfg["provider"] or "",
+            "citation": cfg["citation"] or "",
+            "license": cfg["license"] or "",
+            "resampling": cfg["resampling"],
+            "masked_values": json.dumps(cfg["masked_values"]),
+        },
+    ).rio.write_crs(crs, grid_mapping_name="crs")
+
+
+def _write_metadata(cfg: dict, grid, aoi_path: str | None, output: Path) -> Path:
+    metadata = {
+        "name": cfg["name"],
+        "asset_id": cfg["asset_id"],
+        "band": cfg["band"],
+        "native_resolution": cfg["native_resolution"],
+        "provider": cfg["provider"],
+        "citation": cfg["citation"],
+        "license": cfg["license"],
+        "source_window": cfg["source_window"],
+        "acquisition_date": cfg["acquisition_date"],
+        "grid": grid.name,
+        "crs": grid.crs_label,
+        "resolution": grid.resolution,
+        "aoi_geojson": aoi_path,
+        "masked_values": cfg["masked_values"],
+        "resampling": cfg["resampling"],
+        "variables": [cfg["variable"], cfg["valid_mask"]],
+        "output": str(output),
+        "generated_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    path = output.parent / "run_metadata.json"
+    path.write_text(json.dumps(metadata, indent=2) + "\n")
+    return path
+
+
+def build(cfg: dict, ee, grid_dir: Path = Path("config/grids")) -> Path:
+    grid = load_grid(cfg["grid"], directory=grid_dir)
+    geojson = get_aoi(cfg["aoi"])
+    extent = snap_extent(geojson_bbox(geojson), grid)
+    grid_info = lattice(extent, grid.resolution)
+    x, y = pixel_centres(grid_info, extent, grid.resolution)
+    image = image_for_grid(ee, cfg, grid, grid_info)
+    elevation, valid = fetch_image(ee, image, grid_info, grid.crs_label, cfg)
+    result = assemble(cfg, elevation, valid, x, y, grid.crs_label)
+
+    output_dir = Path(cfg["output_dir"])
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output = output_dir / cfg["output_file"]
+    result.to_netcdf(output)
+    _write_metadata(
+        cfg,
+        grid,
+        cfg["aoi"].get("geojson") if isinstance(cfg["aoi"], dict) else None,
+        output,
+    )
+    return output
+
+
+def _earth_engine():
+    import ee
+
+    if not hasattr(ee, "Initialize"):
+        raise RuntimeError(
+            f"{ee.__file__} is not the Earth Engine API; install soberana-toolkit[gee]"
+        )
+    return ee
+
+
+def main(argv: list[str] | None = None) -> None:
+    ee = _earth_engine()
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--config", type=Path, required=True)
+    args = parser.parse_args(argv)
+    cfg = load_config(args.config)
+    try:
+        ee.Initialize(project=cfg["ee_project"])
+    except ee.EEException:
+        ee.Authenticate()
+        ee.Initialize(project=cfg["ee_project"])
+    output = build(cfg, ee)
+    print(f"wrote {output}")
+
+
+if __name__ == "__main__":
+    main()

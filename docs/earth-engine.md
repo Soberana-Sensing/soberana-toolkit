@@ -35,6 +35,27 @@ From the project root:
 The example config is `examples/config/datasets/dynamic_world.yaml`. Outputs go to the `output.dir`
 in the config, and each one carries the source collection and window in its attributes.
 
+## Static images
+
+`soberana_toolkit.gee.static_image` reads one public `ee.Image` asset and writes a static NetCDF
+on the named project grid:
+
+    python -m soberana_toolkit.gee.static_image --config config/datasets/deltadtm.yaml
+
+The config names the image asset and band, units, source window, and any sentinel values that mean
+“invalid”. Those values are masked before resampling. The output NetCDF contains the elevation
+variable and a 0/1 `valid_mask`; `run_metadata.json` records the asset, band, licence, grid, and
+source window. The AOI selects a snapped bounding rectangle, not a polygon clip. For HAND, use a
+buffered AOI for routing and pass the original AOI later when clipping the HAND result.
+
+The DeltaDTM example uses asset
+`projects/sat-io/open-datasets/DELTARES/deltadtm_v1-1`, band `b1`. DeltaDTM v1.1 was published in
+2024 and has no single acquisition date published. Its source inputs include Copernicus GLO-30
+acquisitions from 2011–2015, ICESat-2 ATL08 observations from 2018-10-14 to 2023-06-22, GEDI L2A
+observations from 2019-04-18 to 2023-03-16, and ESA WorldCover 2021. The GEE Community Catalog entry,
+checked 2026-12-07, treats value 30 as a clipping sentinel; verify the asset's mask before using a
+different version.
+
 ## Climate series (CHIRPS and ERA5-Land)
 
 `soberana_toolkit.gee.climate` reads rainfall and reanalysis variables over the project AOI. It
