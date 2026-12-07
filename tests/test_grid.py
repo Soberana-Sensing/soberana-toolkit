@@ -217,3 +217,53 @@ def test_snap_to_lattice_aligns_offset_products():
     assert np.all((s2.y.values / 30 - 0.5) % 1 == 0)
     assert np.isfinite(s1.v.values).all()
     assert np.isfinite(s2.v.values).all()
+
+
+def test_load_raster_lattice_preserves_reference_coordinates(tmp_path):
+    import numpy as np
+    import rioxarray  # noqa: F401
+    import xarray as xr
+
+    from soberana_toolkit.grid import load_raster_lattice
+
+    path = tmp_path / "dem.nc"
+    x = np.array([351885.0, 351915.0, 351945.0])
+    y = np.array([1425375.0, 1425405.0])
+    xr.DataArray(
+        np.ones((y.size, x.size)),
+        dims=("y", "x"),
+        coords={"y": y, "x": x},
+        name="dem",
+    ).to_dataset().rio.write_crs("EPSG:32628").to_netcdf(path)
+
+    lattice = load_raster_lattice(path, "dem")
+
+    assert lattice.x_name == "x"
+    assert lattice.y_name == "y"
+    np.testing.assert_array_equal(lattice.x, x)
+    np.testing.assert_array_equal(lattice.y, y)
+    assert lattice.crs.to_epsg() == 32628
+
+
+def test_load_raster_lattice_requires_variable_when_reference_has_several_rasters(tmp_path):
+    import numpy as np
+    import rioxarray  # noqa: F401
+    import xarray as xr
+
+    from soberana_toolkit.grid import load_raster_lattice
+
+    coords = {"y": [1425375.0, 1425405.0], "x": [351885.0, 351915.0]}
+    dataset = xr.Dataset(
+        {
+            "dem": (("y", "x"), np.ones((2, 2))),
+            "slope": (("y", "x"), np.ones((2, 2))),
+        },
+        coords=coords,
+    ).rio.write_crs("EPSG:32628")
+    path = tmp_path / "products.nc"
+    dataset.to_netcdf(path)
+
+    with pytest.raises(ValueError, match="specify variable"):
+        load_raster_lattice(path)
+
+    assert load_raster_lattice(path, "dem").crs.to_epsg() == 32628

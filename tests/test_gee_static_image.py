@@ -3,6 +3,7 @@ from pathlib import Path
 import numpy as np
 
 from soberana_toolkit.gee.static_image import (
+    _reference_grid,
     assemble,
     fetch_image,
     image_for_grid,
@@ -42,6 +43,33 @@ def test_deltadtm_example_config_loads(monkeypatch):
     assert cfg["band"] == "b1"
     assert cfg["masked_values"] == [30.0]
     assert cfg["acquisition_date"] == "no single acquisition date published"
+
+
+def test_reference_grid_reuses_exact_pixel_centres(tmp_path, grid):
+    import rioxarray  # noqa: F401
+    import xarray as xr
+
+    path = tmp_path / "dem.nc"
+    x = np.array([351885.0, 351915.0, 351945.0])
+    y = np.array([1425375.0, 1425405.0])
+    xr.DataArray(
+        np.ones((y.size, x.size)),
+        dims=("y", "x"),
+        coords={"y": y, "x": x},
+        name="dem",
+    ).to_dataset().rio.write_crs("EPSG:32628").to_netcdf(path)
+
+    info, target_x, target_y = _reference_grid(path, "dem", grid, 30)
+
+    np.testing.assert_array_equal(target_x, x)
+    np.testing.assert_array_equal(target_y, y)
+    assert info == {
+        "width": 3,
+        "height": 2,
+        "translate_x": 351870.0,
+        "translate_y": 1425420.0,
+        "scale": 30.0,
+    }
 
 
 def test_assemble_writes_elevation_and_coverage_mask():

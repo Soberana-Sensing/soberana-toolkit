@@ -10,6 +10,8 @@ import rioxarray  # noqa: F401
 import xarray as xr
 from pyproj import CRS
 
+from soberana_toolkit.grid import load_raster_lattice
+
 _METER_UNITS = {"m", "meter", "meters", "metre", "metres"}
 _X_DIMS = ("x", "lon", "longitude")
 _Y_DIMS = ("y", "lat", "latitude")
@@ -182,6 +184,49 @@ def _geojson_geometries(path: Path) -> list[dict]:
     return geometries
 
 
+def _clip_to_reference_grid(
+    result: xr.Dataset,
+    clip_aoi: Path,
+    reference_grid: Path,
+    reference_variable: str | None,
+) -> xr.Dataset:
+    geometries = _geojson_geometries(clip_aoi)
+    reference = load_raster_lattice(reference_grid, reference_variable)
+    if not CRS.from_user_input(result.rio.crs).equals(reference.crs):
+        raise ValueError(f"{reference_grid}: CRS does not match the buffered DEM")
+
+    x_name, y_name = _spatial_dims(result["HAND"])
+    result = result.sortby(x_name).sortby(y_name)
+    x_source = np.asarray(result[x_name].values, dtype=float)
+    y_source = np.asarray(result[y_name].values, dtype=float)
+    x_target, y_target = np.sort(reference.x), np.sort(reference.y)
+
+    def indices(source: np.ndarray, target: np.ndarray, axis: str) -> np.ndarray:
+        if source.size < 2 or target.size < 2:
+            raise ValueError(f"{axis}: reference grid needs at least two cells")
+        if not np.allclose(np.diff(source), np.diff(source)[0], rtol=0, atol=1e-6):
+            raise ValueError(f"{axis}: buffered raster coordinates are irregular")
+        if not np.allclose(np.diff(target), np.diff(target)[0], rtol=0, atol=1e-6):
+            raise ValueError(f"{axis}: reference grid coordinates are irregular")
+        if not np.isclose(abs(np.diff(source)[0]), abs(np.diff(target)[0]), rtol=0, atol=1e-6):
+            raise ValueError(f"{axis}: reference grid resolution differs from buffered raster")
+        found = np.searchsorted(source, target)
+        if np.any(found >= source.size) or not np.allclose(
+            source[np.minimum(found, source.size - 1)], target, rtol=0, atol=1e-6
+        ):
+            raise ValueError(
+                f"buffered raster does not contain the reference grid's {axis} coordinates; "
+                "expand its extent"
+            )
+        return found
+
+    result = result.isel({
+        x_name: indices(x_source, x_target, "x"),
+        y_name: indices(y_source, y_target, "y"),
+    })
+    return result.rio.clip(geometries, crs="EPSG:4326", drop=False)
+
+
 def build_hand_netcdf(
     input_path: Path,
     variable: str,
@@ -191,6 +236,8 @@ def build_hand_netcdf(
     elevation_units: str | None = None,
     max_fill_depth_m: float | None = None,
     clip_aoi: Path | None = None,
+    reference_grid: Path | None = None,
+    reference_variable: str | None = None,
     overwrite: bool = False,
 ) -> Path:
     """Read one static NetCDF elevation variable and write the HAND product."""
@@ -212,7 +259,12 @@ def build_hand_netcdf(
     )
     if clip_aoi is not None:
         clip_aoi = Path(clip_aoi)
-        result = result.rio.clip(_geojson_geometries(clip_aoi), crs="EPSG:4326", drop=True)
+        if reference_grid is None:
+            raise ValueError("--reference-grid is required with --clip-aoi to preserve project pixels")
+        reference_grid = Path(reference_grid)
+        result = _clip_to_reference_grid(
+            result, clip_aoi, reference_grid, reference_variable
+        )
     result.attrs.update({
         "source_file": str(input_path),
         "source_variable": variable,
@@ -220,6 +272,8 @@ def build_hand_netcdf(
     })
     if clip_aoi is not None:
         result.attrs["clip_aoi"] = str(clip_aoi)
+        result.attrs["reference_grid"] = str(reference_grid)
+        result.attrs["reference_variable"] = reference_variable or ""
     output_path.parent.mkdir(parents=True, exist_ok=True)
     result.to_netcdf(output_path)
     return output_path
@@ -248,7 +302,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--clip-aoi",
         type=Path,
-        help="GeoJSON polygon to clip outputs to after routing on the buffered DEM",
+        help="GeoJSON polygon to mask after routing on the buffered DEM",
+    )
+    parser.add_argument(
+        "--reference-grid",
+        type=Path,
+        help="NetCDF raster whose exact x/y coordinates define the clipped output grid",
+    )
+    parser.add_argument(
+        "--reference-variable",
+        help="Spatial variable in --reference-grid; inferred only when it has one raster",
     )
     parser.add_argument(
         "--overwrite",
@@ -264,6 +327,8 @@ def main(argv: list[str] | None = None) -> int:
         elevation_units=args.elevation_units,
         max_fill_depth_m=args.max_fill_depth_m,
         clip_aoi=args.clip_aoi,
+        reference_grid=args.reference_grid,
+        reference_variable=args.reference_variable,
         overwrite=args.overwrite,
     )
     print(f"wrote {output}")

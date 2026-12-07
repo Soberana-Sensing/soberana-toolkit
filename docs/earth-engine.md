@@ -45,8 +45,10 @@ on the named project grid:
 The config names the image asset and band, units, source window, and any sentinel values that mean
 “invalid”. Those values are masked before resampling. The output NetCDF contains the elevation
 variable and a 0/1 `valid_mask`; `run_metadata.json` records the asset, band, licence, grid, and
-source window. The AOI selects a snapped bounding rectangle, not a polygon clip. For HAND, use a
-buffered AOI for routing and pass the original AOI later when clipping the HAND result.
+source window. By default, the AOI selects a snapped bounding rectangle, not a polygon clip. To
+reuse another NetCDF product's exact pixel coordinates and dimensions, set
+`processing.reference_grid` and, if needed, `reference_variable`. For HAND, export a buffered
+input for routing and use a reference-grid file when clipping the result back to the AOI.
 
 The DeltaDTM example uses asset
 `projects/sat-io/open-datasets/DELTARES/deltadtm_v1-1`, band `b1`. DeltaDTM v1.1 was published in
