@@ -26,10 +26,10 @@ def test_compute_hand_returns_d8_hand_and_diagnostics(sloping_dem):
         [[0, 0, 0, 1], [0, 1, 1, 1], [0, 0, 0, 0]],
     )
     np.testing.assert_allclose(
-        result["hand_m"].values,
+        result["HAND"].values,
         [[1, 1, 1, 0], [1, 0, 0, 0], [1, 1, 1, 0]],
     )
-    assert result["hand_m"].attrs["units"] == "m"
+    assert result["HAND"].attrs["units"] == "m"
     assert result["upstream_area_km2"].max().item() == pytest.approx(12.0)
     assert result["conditioning_delta_m"].max().item() == pytest.approx(0.0)
     assert result.rio.crs.to_epsg() == 32628
@@ -52,7 +52,7 @@ def test_build_hand_netcdf_writes_browser_readable_product(tmp_path, sloping_dem
 
     assert build_hand_netcdf(source, "dem", target, 2.0) == target
     with xr.open_dataset(target, decode_coords="all") as result:
-        assert {"hand_m", "channel_mask", "upstream_area_km2", "conditioning_delta_m"} == set(
+        assert {"HAND", "channel_mask", "upstream_area_km2", "conditioning_delta_m"} == set(
             result.data_vars
         )
         assert result["channel_mask"].attrs["legend"] == "0=not channel;1=channel"

@@ -79,7 +79,7 @@ and PyYAML. The `serve` extra adds Streamlit and Plotly; `hydrology` adds PyFlwD
 The HAND command accepts a static NetCDF elevation raster on a projected metre grid. It fills
 depressions, derives D8 flow directions and upstream area, marks channel cells above a chosen
 upstream-area threshold, then measures elevation above the first downstream channel cell. The
-output contains `hand_m`, `channel_mask`, `upstream_area_km2`, and `conditioning_delta_m`.
+output contains `HAND`, `channel_mask`, `upstream_area_km2`, and `conditioning_delta_m`.
 Valid-data edges are treated as outlets, so use a buffered DEM rather than one clipped to the AOI.
 By default all depressions are filled; `--max-fill-depth-m` leaves deeper depressions unresolved.
 

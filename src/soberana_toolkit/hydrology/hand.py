@@ -123,7 +123,7 @@ def compute_hand(
     coords = {name: data[name] for name in (y_name, x_name)}
     result = xr.Dataset(
         {
-            "hand_m": ((y_name, x_name), hand.astype(np.float32), {
+            "HAND": ((y_name, x_name), hand.astype(np.float32), {
                 "long_name": "height above nearest drainage",
                 "units": "m",
                 "description": (
