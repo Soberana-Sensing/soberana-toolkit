@@ -113,6 +113,7 @@ def test_app_one_plot_switches_to_temporal_product(project):
         "NDVI by SCL class · s2_l2a_monthly",
         "Pixel pairs · 2024-01-01",
         "Time series pair · AOI",
+        "Variables",
     ]
     assert not app.warning
     assert not app.error
@@ -276,6 +277,98 @@ def test_app_warns_when_class_rasters_are_missing(project):
     (project / "data" / "derived" / "s2_l2a_monthly" / "scl_soil.nc").unlink()
     app = run_app()
     assert any("Missing SCL fraction rasters: Soil" in w.value for w in app.warning)
+
+
+def test_app_statistics_use_a_legend_classification(project):
+    landcover = project / "data" / "derived" / "landcover"
+    landcover.mkdir()
+    codes = np.array([[1.0, 2.0, np.nan, 3.0]] * Y.size)
+    xr.DataArray(
+        codes, dims=("y", "x"), coords={"y": Y, "x": X}, name="occsol",
+        attrs={"legend": "1=Savane (savanna);2=Forêt (forest);3=Mangrove (mangrove)"},
+    ).to_dataset().rio.write_crs("EPSG:32628").to_netcdf(landcover / "occsol.nc")
+
+    app = run_app()
+    assert "landcover" in app.selectbox(key="classification").options
+    app.selectbox(key="classification").select("landcover").run()
+    assert not app.exception, [e.value for e in app.exception]
+    assert "NDVI by landcover class · s2_l2a_monthly" in [s.value for s in app.subheader]
+    assert app.selectbox(key="ts_class").options == [
+        "Savane (savanna)", "Forêt (forest)", "Mangrove (mangrove)", "None (all pixels)",
+    ]
+    specs = [
+        json.loads(chart.proto.spec)
+        for chart in app.get("plotly_chart")
+        if chart.key in ("scl_histogram", "scl_series")
+    ]
+    blob = json.dumps(specs, ensure_ascii=False)
+    assert "Forêt (forest)" in blob and "Mangrove (mangrove)" in blob
+    assert not app.warning, [w.value for w in app.warning]
+
+
+def test_app_pixel_pairs_can_restrict_to_one_class(project):
+    landcover = project / "data" / "derived" / "landcover"
+    landcover.mkdir()
+    codes = np.array([[1.0, 2.0, np.nan, 3.0]] * Y.size)
+    xr.DataArray(
+        codes, dims=("y", "x"), coords={"y": Y, "x": X}, name="occsol",
+        attrs={"legend": "1=Savane (savanna);2=Forêt (forest);3=Mangrove (mangrove)"},
+    ).to_dataset().rio.write_crs("EPSG:32628").to_netcdf(landcover / "occsol.nc")
+
+    app = run_app()
+    app.selectbox(key="stat_X_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="stat_Y_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="stat_Y_variable").select("NDVI").run()
+    app.checkbox(key="pair_scale").set_value(False).run()
+    app.selectbox(key="classification").select("landcover").run()
+    assert "Forêt (forest)" in app.selectbox(key="pair_class").options
+    app.selectbox(key="pair_class").select("Forêt (forest)").run()
+    assert not app.exception, [e.value for e in app.exception]
+    assert not app.warning, [w.value for w in app.warning]
+    assert app.metric[0].value == str(Y.size)
+    assert any(
+        "Compared within the Forêt (forest) class only." in c.value for c in app.caption
+    )
+
+
+def test_app_classification_and_statistics_help_describe_the_selection(project):
+    s2 = project / "data" / "derived" / "s2_l2a_monthly"
+    (s2 / "run_metadata.json").write_text(
+        json.dumps(
+            {
+                "provider": "Copernicus Data Space Ecosystem",
+                "time_start": "2024-01-01",
+                "time_end": "2024-03-31",
+                "grid": "utm28_30m",
+            }
+        )
+    )
+    landcover = project / "data" / "derived" / "landcover"
+    landcover.mkdir()
+    xr.DataArray(
+        np.ones((Y.size, X.size)), dims=("y", "x"), coords={"y": Y, "x": X}, name="occsol",
+        attrs={"legend": "1=Savane (savanna)"},
+    ).to_dataset().rio.write_crs("EPSG:32628").to_netcdf(landcover / "occsol.nc")
+    (landcover / "run_metadata.json").write_text(
+        json.dumps(
+            {
+                "provider": "Géo Sénégal, Sénégal Numérique SA",
+                "acquisition_date": "no date published (reference year 2020)",
+            }
+        )
+    )
+
+    app = run_app()
+    assert "SCL fractions" in app.selectbox(key="classification").help
+    assert "Source: Copernicus Data Space Ecosystem" in app.selectbox(key="scl_product").help
+    assert "period 2024-01-01 to 2024-03-31" in app.selectbox(key="scl_product").help
+    assert app.selectbox(key="scl_variable").help == "Normalized difference vegetation index."
+
+    app.selectbox(key="classification").select("landcover").run()
+    help_text = app.selectbox(key="classification").help
+    assert "Hard categorical map landcover · occsol" in help_text
+    assert "Géo Sénégal" in help_text
+    assert "reference year 2020" in help_text
 
 
 def write_timeline_config(root, start="2024-01-01", end="2024-12-31"):
@@ -618,3 +711,131 @@ def test_app_names_categorical_classes_in_the_colorbar(project):
         and "Mangrove (mangrove)" in json.dumps(spec, ensure_ascii=False)
         for spec in specs
     )
+
+
+def test_app_names_categorical_classes_on_hover(project):
+    static = project / "data" / "derived" / "landcover"
+    static.mkdir()
+    codes = np.array([[1.0, 2.0, np.nan, 3.0]] * 3)
+    data = xr.DataArray(
+        codes, dims=("y", "x"), coords={"y": Y[:3], "x": X}, name="occsol",
+        attrs={"legend": "1=Savane (savanna);2=Forêt (forest);3=Mangrove (mangrove)"},
+    )
+    data.to_dataset().rio.write_crs("EPSG:32628").to_netcdf(static / "occsol.nc")
+    app = run_app()
+    app.selectbox(key="product_0").select(Path("data/derived/landcover")).run()
+    assert not app.exception and not app.warning, [w.value for w in app.warning]
+    specs = [json.loads(chart.proto.spec) for chart in app.get("plotly_chart")]
+    trace = next(
+        t for spec in specs for t in spec.get("data", []) if t.get("type") == "heatmap"
+    )
+    assert "%{customdata}" in trace["hovertemplate"]
+    rows = trace["customdata"]
+    assert rows[0][1] == "Forêt (forest)"
+    assert rows[0][2] == "no data"
+
+
+S2_SELECTION = "variables_data/derived/s2_l2a_monthly"
+DEM_SELECTION = "variables_product_data/derived/dem"
+
+
+def test_app_unticked_variable_leaves_every_selector(project):
+    app = run_app()
+    app.checkbox(key=f"{S2_SELECTION}_NDVI").set_value(False).run()
+    assert not app.exception
+    app.selectbox(key="product_0").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="stat_X_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="ts_X_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    assert "NDVI" not in app.selectbox(key="variable_0").options
+    assert "NDVI" not in app.selectbox(key="stat_X_variable").options
+    assert "NDVI" not in app.selectbox(key="ts_X_variable").options
+
+
+def test_app_unticked_product_leaves_every_selector(project):
+    app = run_app()
+    app.checkbox(key=DEM_SELECTION).set_value(False).run()
+    assert not app.exception
+    names = [Path(option).name for option in app.selectbox(key="product_0").options]
+    assert names == ["s2_l2a_monthly"]
+    for key in ("stat_X_product", "stat_Y_product", "ts_X_product", "scl_product"):
+        assert all(Path(option).name != "dem" for option in app.selectbox(key=key).options)
+
+
+def test_app_all_variables_checkbox_clears_and_restores(project):
+    app = run_app()
+    app.checkbox(key="variables_all").set_value(False).run()
+    assert any("No variables selected" in info.value for info in app.info)
+    assert not app.selectbox
+    app.checkbox(key="variables_all").set_value(True).run()
+    assert not app.exception
+    assert [Path(option).name for option in app.selectbox(key="product_0").options] == [
+        "dem", "s2_l2a_monthly",
+    ]
+
+
+def test_app_unticked_scl_fraction_leaves_class_dropdowns(project):
+    app = run_app()
+    app.checkbox(key=f"{S2_SELECTION}_scl_water").set_value(False).run()
+    assert not app.exception
+    assert "Water" not in app.selectbox(key="ts_class").options
+    assert "Water" not in app.selectbox(key="pair_class").options
+
+
+def test_app_scan_skips_unticked_variables(project):
+    times = np.array(
+        ["2024-01-01", "2024-02-01", "2024-03-01", "2024-04-01", "2024-05-01", "2024-06-01"],
+        dtype="datetime64[ns]",
+    )
+    monthly = project / "data" / "derived" / "s2_l2a_monthly"
+    shape = (times.size, Y.size, X.size)
+    lead = np.broadcast_to(np.array([1, 2, 4, 8, 16, 32])[:, None, None], shape)
+    follow = np.empty(shape)
+    follow[0] = 0.0
+    follow[1:] = lead[:-1]
+    write_monthly(monthly / "lead.nc", "lead", lead, times=times)
+    write_monthly(monthly / "follow.nc", "follow", follow, times=times)
+    for name, values in (
+        ("scl_water", np.full(shape, 0.5)),
+        ("scl_soil", np.full(shape, 0.2)),
+        ("scl_vegetation", np.full(shape, 0.3)),
+    ):
+        write_monthly(monthly / f"{name}.nc", name, values, times=times)
+
+    app = run_app()
+    app.radio(key="ts_mode").set_value("Raw").run()
+    app.checkbox(key=f"{S2_SELECTION}_NDVI").set_value(False).run()
+    app.button(key="ts_find").click().run()
+    assert not app.exception
+    tables = [
+        frame.value for frame in app.dataframe if "X (leads)" in frame.value.columns
+    ]
+    lead_rows = [
+        row
+        for table in tables
+        for _, row in table.iterrows()
+        if row["X (leads)"] == "s2_l2a_monthly · lead"
+        and row["Y"] == "s2_l2a_monthly · follow"
+    ]
+    assert lead_rows and lead_rows[0]["Pearson r"] == pytest.approx(1.0)
+    assert not any(
+        ((table["X (leads)"] == "s2_l2a_monthly · NDVI")
+         | (table["Y"] == "s2_l2a_monthly · NDVI")).any()
+        for table in tables
+    )
+
+
+def test_sidebar_hovers_describe_products_and_variables(project):
+    config = project / "config" / "datasets"
+    config.mkdir(parents=True)
+    (config / "s2_l2a_monthly.yaml").write_text(
+        "name: s2_l2a_monthly\nindices:\n  NDVI:\n    formula: nir - red\n"
+        "    description: 'From indices.'\n"
+    )
+    (project / "data" / "derived" / "s2_l2a_monthly" / "run_metadata.json").write_text(
+        json.dumps({"provider": "Sentinel-2 L2A", "grid": "utm28n_10m"})
+    )
+    app = run_app()
+    product = app.checkbox(key="variables_product_data/derived/s2_l2a_monthly")
+    assert product.help == "Source: Sentinel-2 L2A; grid utm28n_10m."
+    assert app.checkbox(key=f"{S2_SELECTION}_NDVI").help == "From indices."
+    assert app.checkbox(key="variables_all").help in (None, "")

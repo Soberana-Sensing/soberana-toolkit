@@ -214,6 +214,11 @@ python -m streamlit run /path/to/soberana-toolkit/src/soberana_toolkit/serve/app
 Run it from the consuming project root. The browser reads existing products under
 `data/derived/`; it never runs processing.
 
+- **Variable selection.** The sidebar lists every product with its variables. Tick or untick a
+  product to take all or none of its variables, tick single variables, or use **All variables** at
+  the top. Hover a product for its source, period and grid; hover a variable for its description.
+  Only ticked variables appear in the product and variable selectors below, and only they are
+  plotted, compared by class, paired on a date, or scanned when ranking correlated time series.
 - **Product and variable.** NetCDF files are grouped by their parent directory (for example
   `s2_l2a_monthly`). Pick a product, then a raster variable. Time-series rasters get a month
   slider; static rasters need none.
@@ -223,20 +228,24 @@ Run it from the consuming project root. The browser reads existing products unde
   configured indices, the formula from `config/datasets/<dataset>.yaml`.
 - **Counts.** When sibling `n_images.nc` and `n_valid.nc` exist, you also get the month's
   source-image count and a per-pixel map of valid observations.
-- **SCL-class comparison.** When `scl_water.nc`, `scl_soil.nc`, and `scl_vegetation.nc` exist,
-  you get a histogram for the month and a monthly time series per class. Pixels count toward
-  each class in proportion to their SCL fraction rather than being assigned one hard class.
-  Lines show fraction-weighted medians, which resist isolated extremes. Histograms span the
-  1st–99th percentile, and outliers are folded into the outer bins.
+- **Class comparison.** Pick a classification, then a product and variable. Sources are the SCL
+  fractions from `s2_l2a_monthly` when they exist, plus any spatial raster carrying a
+  `code=label` legend attribute, such as the GeoSenegal OCCSOL maps for reference years 2015 and
+  2020. You get a histogram for the month and a monthly time series per class. SCL pixels count
+  toward each class in proportion to their monthly fraction; a categorical map gives every pixel
+  one hard class and ignores pixels outside it. Lines show class medians, which resist isolated
+  extremes. Histograms span the 1st–99th percentile, and outliers are folded into the outer bins.
+  The pixel-pair scatter can use the same classes, so both variables are compared only within
+  one class; for SCL a pixel joins the class with its largest fraction.
 - **K-means clusters.** Clusters the selected date's pixels using at least two chosen
   variables, fits on a reproducible sample, and predicts labels for all valid pixels. It shows a
   discrete cluster map, per-cluster pixel counts, shares, and original-value medians, and writes
   no files. The elbow estimate plots within-cluster sum of squares for k=2–10 on a sample as a
   heuristic, not a definitive choice of k. Feature separation is a descriptive score of each
   robust-scaled input's relative between-cluster separation, not a native or causal K-means
-  importance. The class-comparison selector switches between fraction-weighted SCL groups and
-  hard K-means assignments; K-means histograms use unweighted pixels and cover the selected date
-  only, since the model is fit to one date.
+  importance. The class-comparison selector switches between fraction-weighted or categorical
+  class groups and hard K-means assignments; K-means histograms use unweighted pixels and cover
+  the selected date only, since the model is fit to one date.
 - **Performance.** Discovery reads only NetCDF metadata. The map and histogram read one month's
   slice. The time series streams one month at a time and is cached, so moving the slider only
   recomputes the histogram.

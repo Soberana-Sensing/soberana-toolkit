@@ -3,6 +3,7 @@ import pytest
 import xarray as xr
 
 from soberana_toolkit.serve.catalog import (
+    categorical_variables,
     count_range,
     discover_dataset_variables,
     discover_datasets,
@@ -13,12 +14,14 @@ from soberana_toolkit.serve.catalog import (
     load_variable_description,
     load_variable_formula,
     matching_count_slice,
+    parse_legend,
     spatial_coordinates,
     spatial_variables,
 )
 from soberana_toolkit.serve.statistics import (
     _histogram_edges,
     _weighted_median,
+    categorical_class_fractions,
     cluster_class_statistics,
     fractional_class_statistics,
 )
@@ -186,6 +189,58 @@ def test_fractional_class_statistics_use_soft_membership_weights():
     assert time_series["classes"]["scl_water"]["histograms"] == [None, None]
 
 
+def test_fractional_class_statistics_accept_other_class_sources():
+    times = np.array(["2024-01-01"], dtype="datetime64[ns]")
+    coords = {"t": times, "y": [1], "x": [1, 2]}
+    values = xr.DataArray([[[0.0, 10.0]]], dims=("t", "y", "x"), coords=coords, name="BSI")
+    fractions = {
+        "1": xr.DataArray([[[1.0, 0.0]]], dims=("t", "y", "x"), coords=coords),
+        "2": xr.DataArray([[[0.0, 1.0]]], dims=("t", "y", "x"), coords=coords),
+    }
+    styles = {str(code): (f"class {code}", f"#00000{code}") for code in (1, 2)}
+
+    stats = fractional_class_statistics(values, fractions, class_styles=styles)
+
+    assert list(stats["classes"]) == ["1", "2"]
+    assert stats["classes"]["1"]["label"] == "class 1"
+    assert stats["classes"]["2"]["color"] == "#000002"
+    assert stats["classes"]["1"]["medians"] == [0.0]
+    assert stats["classes"]["2"]["medians"] == [10.0]
+
+
+def test_categorical_class_fractions_split_a_hard_map():
+    data = xr.DataArray(
+        [[1.0, 2.0, np.nan]], dims=("y", "x"), coords={"y": [0], "x": [0, 1, 2]},
+        name="occsol",
+    )
+
+    fractions = categorical_class_fractions(data, {1: "savanna", 2: "forest", 3: "mangrove"})
+
+    assert list(fractions) == ["1", "2", "3"]
+    assert fractions["1"].values[0, 0] == 1
+    assert fractions["1"].values[0, 1] == 0
+    assert np.isnan(fractions["1"].values[0, 2])
+    assert fractions["3"].values[0, 0] == 0
+
+
+def test_parse_legend_and_categorical_variables(tmp_path):
+    assert parse_legend(None) is None
+    assert parse_legend("1=Savane (savanna);2=Forêt (forest)") == {
+        1: "Savane (savanna)", 2: "Forêt (forest)",
+    }
+    directory = tmp_path / "landcover"
+    directory.mkdir()
+    xr.DataArray(
+        np.ones((1, 2)), dims=("y", "x"), coords={"y": [0], "x": [0, 1]}, name="occsol",
+        attrs={"legend": "1=Savane (savanna)"},
+    ).to_dataset().to_netcdf(directory / "occsol.nc")
+
+    found = categorical_variables(directory)
+
+    assert list(found) == ["occsol"]
+    assert found["occsol"][1] == {1: "Savane (savanna)"}
+
+
 def test_cluster_class_statistics_use_hard_labels_without_fractional_weights():
     coords = {"y": [1], "x": [1, 2, 3, 4]}
     values = xr.DataArray(
@@ -346,7 +401,7 @@ def test_statistics_require_time_and_class_rasters():
     static = xr.DataArray(np.ones((1, 1)), dims=("y", "x"), coords={"y": [0], "x": [0]})
     with pytest.raises(ValueError, match="require a temporal variable"):
         fractional_class_statistics(static, {"scl_water": static})
-    with pytest.raises(ValueError, match="no SCL class-fraction rasters"):
+    with pytest.raises(ValueError, match="no class-fraction rasters"):
         fractional_class_statistics(monthly([[[1.0]]]), {})
 
 

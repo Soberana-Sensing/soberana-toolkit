@@ -1,4 +1,4 @@
-"""Fractional SCL-class statistics for monthly raster products."""
+"""Fractional class statistics for monthly raster products."""
 
 from collections.abc import Mapping
 
@@ -20,15 +20,21 @@ def fractional_class_statistics(
     values: xr.DataArray,
     class_fractions: Mapping[str, xr.DataArray],
     *,
+    class_styles: Mapping[str, tuple[str, str]] | None = None,
     time_index: int | None = None,
     include_histograms: bool = True,
 ) -> dict:
-    """Compute soft-membership histograms and weighted medians for each time slice."""
+    """Compute soft-membership histograms and weighted medians for each time slice.
+
+    ``class_styles`` maps each class key to ``(label, colour)`` and also sets the
+    output order. It defaults to the SCL classes so existing callers keep working.
+    """
     time_dim = next((name for name in _TIME_DIMS if name in values.dims), None)
     if time_dim is None:
-        raise ValueError("SCL-class statistics require a temporal variable")
+        raise ValueError("class statistics require a temporal variable")
     if not class_fractions:
-        raise ValueError("no SCL class-fraction rasters are available")
+        raise ValueError("no class-fraction rasters are available")
+    styles = SCL_CLASS_STYLES if class_styles is None else class_styles
 
     times = values[time_dim].values
     if time_index is not None and not 0 <= time_index < len(times):
@@ -36,13 +42,13 @@ def fractional_class_statistics(
     time_indices = range(len(times)) if time_index is None else (time_index,)
     classes = {
         name: {
-            "label": SCL_CLASS_STYLES[name][0],
-            "color": SCL_CLASS_STYLES[name][1],
+            "label": styles[name][0],
+            "color": styles[name][1],
             "medians": [],
             "support": [],
             "histograms": [],
         }
-        for name in SCL_CLASS_STYLES
+        for name in styles
         if name in class_fractions
     }
 
@@ -105,6 +111,26 @@ def fractional_class_statistics(
     return {
         "times": [str(times[index])[:10] for index in time_indices],
         "classes": classes,
+    }
+
+
+def categorical_class_fractions(
+    data: xr.DataArray, codes: Mapping[int, str] | None = None
+) -> dict[str, xr.DataArray]:
+    """Split a categorical raster into one 0/1 layer per code.
+
+    Pixels with no mapped value stay NaN so they are excluded later. ``codes``
+    lists the classes to emit; without it every finite code in the raster is used.
+    """
+    finite = np.isfinite(data)
+    if codes is None:
+        unique = np.unique(np.asarray(data.values)[np.asarray(finite.values)])
+        selected = [int(value) for value in unique]
+    else:
+        selected = sorted(codes)
+    return {
+        str(code): xr.where(finite, (data == code).astype("float32"), np.nan)
+        for code in selected
     }
 
 
@@ -184,7 +210,8 @@ def _spatial_slice(data: xr.DataArray) -> xr.DataArray:
             if data.sizes[dim] != 1:
                 raise ValueError(f"{data.name}: unsupported non-spatial dimension {dim!r}")
             data = data.isel({dim: 0}, drop=True)
-    return data.transpose(y_name, x_name)
+    # Sort so rasters stored north-up and south-up still align by coordinate.
+    return data.sortby(y_name).sortby(x_name).transpose(y_name, x_name)
 
 
 def _weighted_median(values: np.ndarray, weights: np.ndarray) -> float:

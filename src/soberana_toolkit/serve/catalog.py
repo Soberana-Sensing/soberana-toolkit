@@ -190,6 +190,27 @@ def count_range(values: np.ndarray) -> tuple[float, float] | None:
     return float(finite_values.min()), float(finite_values.max())
 
 
+def parse_legend(raw: str | None) -> dict[int, str] | None:
+    """Parse a ``code=label;...`` legend attribute, or None when there is none."""
+    if not raw:
+        return None
+    return {int(code): label for code, label in (item.split("=", 1) for item in raw.split(";"))}
+
+
+def categorical_variables(dataset_dir: Path) -> dict[str, tuple[Path, dict[int, str]]]:
+    """Spatial variables carrying a ``legend`` attribute, with their file and class names."""
+    result: dict[str, tuple[Path, dict[int, str]]] = {}
+    for path in sorted(dataset_dir.glob("*.nc")):
+        with open_netcdf(path) as dataset:
+            for name, data in dataset.data_vars.items():
+                if spatial_coordinates(data) is None:
+                    continue
+                legend = parse_legend(data.attrs.get("legend"))
+                if legend:
+                    result[name] = (path, legend)
+    return result
+
+
 def spatial_coordinates(data: xr.DataArray) -> tuple[str, str] | None:
     """Return the one-dimensional spatial coordinate names for a raster."""
     x_name = next(

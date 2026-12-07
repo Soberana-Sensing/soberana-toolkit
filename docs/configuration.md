@@ -258,8 +258,11 @@ scl_classes:
 Each entry becomes a 0/1 indicator per observation. It is masked like the spectral bands,
 aggregated with `mean` at native SCL resolution, then reprojected with `scl_method`, so the
 monthly value is the fraction of valid observations in those classes. A value can be one class
-code or a list of codes. Names must not clash with roles or indices. The browser's class
-comparison looks for exactly `scl_water`, `scl_soil`, and `scl_vegetation`.
+code or a list of codes. Names must not clash with roles or indices. The browser groups the
+`SCL_CLASS_STYLES` fraction files (`scl_water`, `scl_soil`, `scl_vegetation`) into one
+classification. It also offers any spatial raster with a `code=label` `legend` attribute as
+another classification, which is how the GeoSenegal OCCSOL maps (reference years 2015 and 2020)
+feed the same comparisons.
 
 ### `output`
 
