@@ -82,13 +82,16 @@ upstream-area threshold, then measures elevation above the first downstream chan
 output contains `HAND`, `channel_mask`, `upstream_area_km2`, and `conditioning_delta_m`.
 Valid-data edges are treated as outlets, so use a buffered DEM rather than one clipped to the AOI.
 By default all depressions are filled; `--max-fill-depth-m` leaves deeper depressions unresolved.
+Pass `--clip-aoi` with the original GeoJSON to route over the buffer but write results clipped to
+the AOI. Use `--overwrite` to replace an existing output.
 
 For the Copernicus GLO-30 DEM with source acquisitions from 2011–2015, for example:
 
 ```sh
 python -m soberana_toolkit.hydrology.hand \
-  data/derived/dem_glo30/dem.nc data/derived/dem_glo30/hand.nc \
-  --variable dem --elevation-units m --stream-threshold-km2 0.5
+  data/interim/hand/dem_buffer.nc data/derived/terrain/HAND.nc \
+  --variable dem --elevation-units m --stream-threshold-km2 0.5 \
+  --clip-aoi data/aoi/site.geojson --overwrite
 ```
 
 The `0.5 km2` stream threshold is illustrative, not a recommended cutoff. Choose it for the

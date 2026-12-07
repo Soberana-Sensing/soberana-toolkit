@@ -1,6 +1,7 @@
 """Build a HAND raster from a static elevation NetCDF on a projected metre grid."""
 
 import argparse
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -166,6 +167,21 @@ def compute_hand(
     return result.rio.write_crs(crs, grid_mapping_name="crs")
 
 
+def _geojson_geometries(path: Path) -> list[dict]:
+    document = json.loads(path.read_text())
+    kind = document.get("type")
+    if kind == "FeatureCollection":
+        geometries = [feature.get("geometry") for feature in document.get("features", [])]
+    elif kind == "Feature":
+        geometries = [document.get("geometry")]
+    else:
+        geometries = [document]
+    geometries = [geometry for geometry in geometries if geometry]
+    if not geometries:
+        raise ValueError(f"{path}: no GeoJSON geometries found")
+    return geometries
+
+
 def build_hand_netcdf(
     input_path: Path,
     variable: str,
@@ -174,12 +190,14 @@ def build_hand_netcdf(
     *,
     elevation_units: str | None = None,
     max_fill_depth_m: float | None = None,
+    clip_aoi: Path | None = None,
+    overwrite: bool = False,
 ) -> Path:
     """Read one static NetCDF elevation variable and write the HAND product."""
     input_path, output_path = Path(input_path), Path(output_path)
     if input_path.resolve() == output_path.resolve():
         raise ValueError("input and output paths must differ")
-    if output_path.exists():
+    if output_path.exists() and not overwrite:
         raise FileExistsError(output_path)
 
     with xr.open_dataset(input_path, decode_coords="all") as source:
@@ -192,11 +210,16 @@ def build_hand_netcdf(
         elevation_units=elevation_units,
         max_fill_depth_m=max_fill_depth_m,
     )
+    if clip_aoi is not None:
+        clip_aoi = Path(clip_aoi)
+        result = result.rio.clip(_geojson_geometries(clip_aoi), crs="EPSG:4326", drop=True)
     result.attrs.update({
         "source_file": str(input_path),
         "source_variable": variable,
         "generated_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     })
+    if clip_aoi is not None:
+        result.attrs["clip_aoi"] = str(clip_aoi)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     result.to_netcdf(output_path)
     return output_path
@@ -222,6 +245,16 @@ def main(argv: list[str] | None = None) -> int:
         type=float,
         help="Leave depressions at or deeper than this depth unfilled; default fills all",
     )
+    parser.add_argument(
+        "--clip-aoi",
+        type=Path,
+        help="GeoJSON polygon to clip outputs to after routing on the buffered DEM",
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Replace an existing output file",
+    )
     args = parser.parse_args(argv)
     output = build_hand_netcdf(
         args.input,
@@ -230,6 +263,8 @@ def main(argv: list[str] | None = None) -> int:
         args.stream_threshold_km2,
         elevation_units=args.elevation_units,
         max_fill_depth_m=args.max_fill_depth_m,
+        clip_aoi=args.clip_aoi,
+        overwrite=args.overwrite,
     )
     print(f"wrote {output}")
     return 0
