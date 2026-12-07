@@ -1,6 +1,7 @@
 """Streamlit browser for NetCDF products under ``data/derived``."""
 
 from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +14,7 @@ import xarray as xr
 
 from soberana_toolkit.serve.catalog import (
     NETCDF_LOCK,
+    categorical_variables,
     discover_dataset_variables,
     discover_datasets,
     load_dataset_timeline,
@@ -20,6 +22,7 @@ from soberana_toolkit.serve.catalog import (
     load_variable_description,
     matching_count_slice,
     open_netcdf,
+    parse_legend,
     spatial_coordinates,
     spatial_variables,
 )
@@ -27,6 +30,7 @@ from soberana_toolkit.serve.statistics import (
     ALL_PIXELS,
     SCL_CLASS_STYLES,
     all_pixel_series,
+    categorical_class_fractions,
     fractional_class_statistics,
 )
 from soberana_toolkit.timeline import expected_period_starts
@@ -39,34 +43,125 @@ TOP_N = 10
 ICON = Path(__file__).with_name("assets") / "favicon.png"
 
 
-def _class_label(name: str) -> str:
-    return "None (all pixels)" if name == ALL_PIXELS else SCL_CLASS_STYLES[name][0]
+@dataclass(frozen=True)
+class Classification:
+    """Class layers for one source: fraction rasters or a single categorical map."""
+
+    label: str
+    kind: str
+    class_files: tuple[tuple[str, Path], ...]
+    variable: str | None
+    styles: tuple[tuple[str, str, str], ...]
+    legend: tuple[tuple[int, str], ...] = ()
+
+    def labels(self) -> dict[str, str]:
+        return {key: label for key, label, _ in self.styles}
+
+    def signatures(self) -> tuple:
+        """Hashable file stamps used as cache keys."""
+        if self.kind == "categorical":
+            path = self.class_files[0][1]
+            stat = path.stat()
+            return ((str(path), self.variable, stat.st_mtime_ns, stat.st_size),)
+        return tuple(
+            (key, str(path), path.stat().st_mtime_ns, path.stat().st_size)
+            for key, path in self.class_files
+        )
 
 
-@st.cache_data(show_spinner="Calculating SCL-class statistics...")
-def _cached_scl_class_statistics(
+def _categorical_styles(legend: dict[int, str]) -> tuple[tuple[str, str, str], ...]:
+    palette = plotly.colors.qualitative.Alphabet
+    return tuple(
+        (str(code), label, palette[index % len(palette)])
+        for index, (code, label) in enumerate(sorted(legend.items()))
+    )
+
+
+def _classifications(
+    datasets: list[Path], selection: dict[Path, tuple[str, ...]]
+) -> list[Classification]:
+    """Class sources under ``data/derived``: SCL fractions, then categorical maps."""
+    result = []
+    s2 = next((path for path in datasets if path.name == S2_NAME), None)
+    s2_files = discover_dataset_variables(s2) if s2 else {}
+    s2_selected = set(selection.get(s2, ())) if s2 else set()
+    scl_files = tuple(
+        (name, s2_files[name])
+        for name in SCL_CLASS_STYLES
+        if name in s2_files and name in s2_selected
+    )
+    if scl_files:
+        result.append(
+            Classification(
+                label="SCL",
+                kind="fractions",
+                class_files=scl_files,
+                variable=None,
+                styles=tuple(
+                    (name, *SCL_CLASS_STYLES[name]) for name, _ in scl_files
+                ),
+            )
+        )
+    for dataset in datasets:
+        found = {
+            name: value
+            for name, value in categorical_variables(dataset).items()
+            if name in selection.get(dataset, ())
+        }
+        for name, (path, legend) in found.items():
+            label = dataset.name if len(found) == 1 else f"{dataset.name} · {name}"
+            result.append(
+                Classification(
+                    label=label,
+                    kind="categorical",
+                    class_files=((name, path),),
+                    variable=name,
+                    styles=_categorical_styles(legend),
+                    legend=tuple(sorted(legend.items())),
+                )
+            )
+    return result
+
+
+@st.cache_data(show_spinner="Calculating class statistics...")
+def _cached_class_statistics(
     product_path: str,
     variable: str,
     product_signature: tuple[int, int],
-    class_signatures: tuple[tuple[str, str, int, int], ...],
+    kind: str,
+    source_signatures: tuple,
+    class_styles: tuple[tuple[str, str, str], ...],
     time_index: int | None,
     include_histograms: bool,
 ) -> dict:
     with NETCDF_LOCK, ExitStack() as stack:
         product = stack.enter_context(xr.open_dataset(product_path, decode_coords="all"))
-        class_data = {}
-        for class_name, class_path, _, _ in class_signatures:
+        if variable not in product.data_vars:
+            raise ValueError(f"{product_path}: missing {variable!r} data variable")
+        if kind == "categorical":
+            class_path, class_variable, _, _ = source_signatures[0]
             class_dataset = stack.enter_context(
                 xr.open_dataset(class_path, decode_coords="all")
             )
-            if class_name not in class_dataset.data_vars:
-                raise ValueError(f"{class_path}: missing {class_name!r} data variable")
-            class_data[class_name] = class_dataset[class_name]
-        if variable not in product.data_vars:
-            raise ValueError(f"{product_path}: missing {variable!r} data variable")
+            if class_variable not in class_dataset.data_vars:
+                raise ValueError(f"{class_path}: missing {class_variable!r} data variable")
+            class_data = categorical_class_fractions(
+                class_dataset[class_variable],
+                {int(key): label for key, label, _ in class_styles},
+            )
+        else:
+            class_data = {}
+            for class_name, class_path, _, _ in source_signatures:
+                class_dataset = stack.enter_context(
+                    xr.open_dataset(class_path, decode_coords="all")
+                )
+                if class_name not in class_dataset.data_vars:
+                    raise ValueError(f"{class_path}: missing {class_name!r} data variable")
+                class_data[class_name] = class_dataset[class_name]
         return fractional_class_statistics(
             product[variable],
             class_data,
+            class_styles={key: (label, color) for key, label, color in class_styles},
             time_index=time_index,
             include_histograms=include_histograms,
         )
@@ -101,10 +196,15 @@ def _temporal_variables(files: dict[str, Path]) -> list[str]:
     return result
 
 
-def _usable_variables(files: dict[str, Path]) -> list[str]:
+def _usable_variables(
+    files: dict[str, Path], allowed: tuple[str, ...] | None = None
+) -> list[str]:
     """Variables with at least one finite value in any period; all-nodata ones are hidden."""
+    allowed = set(files) if allowed is None else set(allowed)
     usable = []
     for name in sorted(files):
+        if name not in allowed:
+            continue
         path = files[name]
         stat = path.stat()
         if _has_finite_values(str(path), name, (stat.st_mtime_ns, stat.st_size)):
@@ -112,21 +212,25 @@ def _usable_variables(files: dict[str, Path]) -> list[str]:
     return usable
 
 
-def _timeseries_variables(files: dict[str, Path]) -> list[str]:
+def _timeseries_variables(
+    files: dict[str, Path], allowed: tuple[str, ...] | None = None
+) -> list[str]:
     """Usable temporal variables; SCL fractions and static rasters are not series."""
     return [
         name
-        for name in _usable_variables(files)
+        for name in _usable_variables(files, allowed)
         if name not in SCL_CLASS_STYLES and name in _temporal_variables(files)
     ]
 
 
-def _timeseries_datasets(datasets: list[Path]) -> list[Path]:
-    """Datasets offering at least one temporal variable; static products are not choosable."""
+def _timeseries_datasets(
+    datasets: list[Path], selection: dict[Path, tuple[str, ...]]
+) -> list[Path]:
+    """Datasets offering at least one selected temporal variable."""
     return [
         path
         for path in datasets
-        if _timeseries_variables(discover_dataset_variables(path))
+        if _timeseries_variables(discover_dataset_variables(path), selection.get(path))
     ]
 
 
@@ -176,10 +280,28 @@ def _count_slice(count_path: Path, chosen: object) -> xr.DataArray | None:
 
 def _category_legend(data: xr.DataArray) -> dict[int, str] | None:
     """Class names from a ``code=label;...`` legend attribute, or None for continuous data."""
-    raw = data.attrs.get("legend")
-    if not raw:
-        return None
-    return {int(code): label for code, label in (item.split("=", 1) for item in raw.split(";"))}
+    return parse_legend(data.attrs.get("legend"))
+
+
+def _class_labels(
+    values: np.ndarray, codes: list[int], categories: dict[int, str]
+) -> np.ndarray:
+    """Per-pixel class names for hover text; unlisted codes and NaN read as "no data"."""
+    labels = np.full(values.shape, "no data", dtype=object)
+    finite = np.isfinite(values)
+    span = codes[-1] - codes[0] + 1
+    if span > 0 and span <= 4096:
+        lookup = np.full(span, "no data", dtype=object)
+        for code in codes:
+            lookup[code - codes[0]] = categories[code]
+        labels[finite] = lookup[values[finite].astype(int) - codes[0]]
+        return labels
+    if finite.any():
+        names = {code: categories[code] for code in codes}
+        labels[finite] = np.vectorize(
+            lambda value: names.get(int(value), "no data"), otypes=[object]
+        )(values[finite])
+    return labels
 
 
 def _categorical_heatmap(
@@ -196,14 +318,17 @@ def _categorical_heatmap(
         start = (code - 0.5 - lower) / (upper - lower)
         end = (code + 0.5 - lower) / (upper - lower)
         stops += [[start, color], [end, color]]
+    values = np.asarray(data.values)
+    labels = _class_labels(values, codes, categories)
     figure = go.Figure(
         go.Heatmap(
             x=data[x_name].values,
             y=data[y_name].values,
-            z=np.asarray(data.values),
+            z=values,
             zmin=lower,
             zmax=upper,
             colorscale=stops,
+            customdata=labels,
             colorbar={
                 "title": "",
                 "tickmode": "array",
@@ -211,7 +336,9 @@ def _categorical_heatmap(
                 "ticktext": [categories[code] for code in codes],
                 "thickness": 18,
             },
-            hovertemplate=f"{x_name}=%{{x}}<br>{y_name}=%{{y}}<br>%{{z}}<extra></extra>",
+            hovertemplate=(
+                f"{x_name}=%{{x}}<br>{y_name}=%{{y}}<br>%{{customdata}}<extra></extra>"
+            ),
         )
     )
     figure.update_layout(
@@ -374,8 +501,8 @@ def _on_same_lattice(a: np.ndarray, b: np.ndarray) -> bool:
     a_steps = (a - a[0]) / step
     b_steps = (b - a[0]) / step
     return bool(
-        np.allclose(a_steps, np.round(a_steps), atol=1e-6)
-        and np.allclose(b_steps, np.round(b_steps), atol=1e-6)
+        np.allclose(a_steps, np.round(a_steps), atol=1e-6, rtol=0)
+        and np.allclose(b_steps, np.round(b_steps), atol=1e-6, rtol=0)
     )
 
 
@@ -386,6 +513,7 @@ def _paired_values(
     y_variable: str,
     chosen: object,
     scale: bool = True,
+    mask: xr.DataArray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, int]:
     x = _select_slice(x_path, x_variable, chosen)
     y = _select_slice(y_path, y_variable, chosen)
@@ -394,11 +522,25 @@ def _paired_values(
             f"{x_variable} and {y_variable} are on different pixel grids; "
             "they cannot be compared pixel by pixel."
         )
-    x, y = xr.align(x, y, join="inner")
+    if mask is not None and not (
+        _on_same_lattice(mask.x.values, x.x.values)
+        and _on_same_lattice(mask.y.values, x.y.values)
+    ):
+        raise ValueError(
+            "the selected class map is on a different pixel grid from the compared variables."
+        )
+    if mask is None:
+        x, y = xr.align(x, y, join="inner")
+    else:
+        x, y, mask = xr.align(x, y, mask, join="inner")
     if x.size == 0:
         raise ValueError(f"{x_variable} and {y_variable} share no pixels.")
     x_raw = np.asarray(x.values, dtype=float).ravel()
     y_raw = np.asarray(y.values, dtype=float).ravel()
+    if mask is not None:
+        selected = np.asarray(mask.values, dtype=bool).ravel()
+        x_raw = x_raw[selected]
+        y_raw = y_raw[selected]
     if scale:
         both_finite = np.isfinite(x_raw) & np.isfinite(y_raw)
         x_used = _unit_range(x_raw)
@@ -442,17 +584,42 @@ def _class_series(
     product_path: str,
     variable: str,
     signature: tuple[int, int],
-    class_signatures: tuple,
+    classification: Classification,
     class_name: str,
 ) -> tuple[list, np.ndarray]:
     if class_name == ALL_PIXELS:
         return _cached_all_pixel_series(product_path, variable, signature)
-    stats = _cached_scl_class_statistics(
-        product_path, variable, signature, class_signatures,
+    stats = _cached_class_statistics(
+        product_path, variable, signature,
+        classification.kind, classification.signatures(), classification.styles,
         time_index=None, include_histograms=False,
     )
     medians = [np.nan if v is None else float(v) for v in stats["classes"][class_name]["medians"]]
     return stats["times"], np.asarray(medians, dtype=float)
+
+
+def _class_mask(
+    classification: Classification, class_name: str, chosen: object
+) -> xr.DataArray:
+    """True where a pixel belongs to ``class_name``.
+
+    Categorical maps match the code. Fraction sources assign each pixel to the
+    class with the largest fraction, so classes partition the pixels.
+    """
+    if classification.kind == "categorical":
+        path = classification.class_files[0][1]
+        values = _select_slice(path, classification.variable, chosen)
+        return (values == int(class_name)).fillna(False)
+    slices = []
+    keys = []
+    for key, path in classification.class_files:
+        values = _select_slice(path, key, chosen)
+        x_name, y_name = spatial_coordinates(values)
+        slices.append(values.sortby(y_name).sortby(x_name))
+        keys.append(key)
+    fractions = xr.concat(slices, dim="class_id").assign_coords(class_id=keys)
+    filled = fractions.fillna(-1.0)
+    return (filled.idxmax("class_id") == class_name) & (filled.max("class_id") > 0)
 
 
 def _month_anomalies(times: list, values: np.ndarray) -> np.ndarray:
@@ -525,11 +692,13 @@ def _pair_row(x_label: str, y_label: str, months: int, r: float) -> dict:
     }
 
 
-def _series_candidates(datasets: list[Path]) -> tuple:
+def _series_candidates(
+    datasets: list[Path], selection: dict[Path, tuple[str, ...]]
+) -> tuple:
     candidates = []
     for product in datasets:
         files = discover_dataset_variables(product)
-        for variable in _timeseries_variables(files):
+        for variable in _timeseries_variables(files, selection.get(product)):
             path = files[variable]
             stat = path.stat()
             candidates.append(
@@ -541,7 +710,7 @@ def _series_candidates(datasets: list[Path]) -> tuple:
 @st.cache_data(show_spinner="Ranking time-series pairs...")
 def _cached_ranked_lag_pairs(
     candidates: tuple,
-    class_signatures: tuple,
+    classification: Classification,
     class_name: str,
     mode: str,
     max_lag: int = MAX_LAG,
@@ -551,7 +720,7 @@ def _cached_ranked_lag_pairs(
     for dataset_name, variable, path, mtime, size in candidates:
         try:
             times, values = _class_series(
-                path, variable, (mtime, size), class_signatures, class_name
+                path, variable, (mtime, size), classification, class_name
             )
         except (KeyError, ValueError):
             continue
@@ -594,6 +763,69 @@ def _composite_caption(dataset_dir: Path) -> str | None:
     return f"Composite: {description}"
 
 
+def _product_help(dataset_dir: Path) -> str | None:
+    """Describe a product from its run metadata, for hover tooltips."""
+    metadata = load_run_metadata(dataset_dir) or {}
+    parts = []
+    provider = metadata.get("provider")
+    if provider:
+        parts.append(f"Source: {provider}")
+    start, end = metadata.get("time_start"), metadata.get("time_end")
+    if start and end:
+        parts.append(f"period {start} to {end}")
+    acquisition = metadata.get("acquisition_date")
+    if acquisition:
+        parts.append(f"acquisition {acquisition}")
+    grid = metadata.get("grid")
+    if grid:
+        parts.append(f"grid {grid}")
+    return "; ".join(parts) + "." if parts else None
+
+
+@st.cache_data(show_spinner=False)
+def _netcdf_description(
+    path: str, variable: str, signature: tuple[int, int]
+) -> str | None:
+    with open_netcdf(path) as dataset:
+        return dataset[variable].attrs.get("description")
+
+
+def _variable_help(dataset_dir: Path, variable: str, path: Path) -> str | None:
+    """Describe a variable from its dataset config, then the NetCDF attribute."""
+    description = load_variable_description(dataset_dir.name, variable)
+    if description is not None:
+        return description
+    stat = path.stat()
+    return _netcdf_description(
+        str(path), variable, (stat.st_mtime_ns, stat.st_size)
+    )
+
+
+def _classification_help(classification: Classification) -> str:
+    """Describe the selected class source, for the selectbox help."""
+    class_count = len(classification.styles)
+    if classification.kind == "fractions":
+        return (
+            f"{classification.label} fractions: each pixel counts toward every class in "
+            f"proportion to its monthly fraction. {class_count} classes are available."
+        )
+    dataset = classification.class_files[0][1].parent
+    metadata = load_run_metadata(dataset) or {}
+    details = []
+    provider = metadata.get("provider")
+    if provider:
+        details.append(f"source {provider}")
+    acquisition = metadata.get("acquisition_date")
+    if acquisition:
+        details.append(f"acquisition {acquisition}")
+    suffix = f" ({'; '.join(details)})" if details else ""
+    return (
+        f"Hard categorical map {dataset.name} · {classification.variable}, "
+        f"{class_count} classes{suffix}. Each pixel gets one class; pixels outside the map "
+        "are ignored."
+    )
+
+
 def _aoi_monthly_paths(datasets: list[Path]) -> list[Path]:
     """Climate AOI tables written beside their native-grid products."""
     return [path / "aoi_monthly.nc" for path in datasets if (path / "aoi_monthly.nc").is_file()]
@@ -603,6 +835,57 @@ def _aoi_monthly_paths(datasets: list[Path]) -> list[Path]:
 def _load_aoi_monthly(path: str, signature: tuple[int, int]) -> xr.Dataset:
     with open_netcdf(path) as dataset:
         return dataset.load()
+
+
+_SELECT_ALL = "variables_all"
+
+
+def _product_key(group: str) -> str:
+    return f"variables_product_{group}"
+
+
+def _variable_key(group: str, variable: str) -> str:
+    return f"variables_{group}_{variable}"
+
+
+def _init_selection(groups: dict[str, tuple[str, ...]]) -> None:
+    """Every variable starts selected until the user unticks it."""
+    st.session_state.setdefault(_SELECT_ALL, True)
+    for group, variables in groups.items():
+        st.session_state.setdefault(_product_key(group), True)
+        for variable in variables:
+            st.session_state.setdefault(_variable_key(group, variable), True)
+
+
+def _sync_select_all(groups: dict[str, tuple[str, ...]]) -> None:
+    st.session_state[_SELECT_ALL] = all(
+        st.session_state.get(_variable_key(group, variable), True)
+        for group, variables in groups.items()
+        for variable in variables
+    )
+
+
+def _select_all_changed(groups: dict[str, tuple[str, ...]]) -> None:
+    checked = st.session_state[_SELECT_ALL]
+    for group, variables in groups.items():
+        st.session_state[_product_key(group)] = checked
+        for variable in variables:
+            st.session_state[_variable_key(group, variable)] = checked
+
+
+def _product_changed(group: str, groups: dict[str, tuple[str, ...]]) -> None:
+    checked = st.session_state[_product_key(group)]
+    for variable in groups[group]:
+        st.session_state[_variable_key(group, variable)] = checked
+    _sync_select_all(groups)
+
+
+def _variable_changed(group: str, groups: dict[str, tuple[str, ...]]) -> None:
+    st.session_state[_product_key(group)] = all(
+        st.session_state.get(_variable_key(group, variable), True)
+        for variable in groups[group]
+    )
+    _sync_select_all(groups)
 
 
 st.set_page_config(page_title="Soberana Toolkit", page_icon=str(ICON), layout="wide")
@@ -631,11 +914,60 @@ with st.sidebar:
     else:
         chosen = st.select_slider("Date", options=date_options, format_func=str)
 
+    st.divider()
+    st.subheader("Variables")
+    st.caption("Only checked variables appear anywhere in the analysis below.")
+    files_by_product = {path: discover_dataset_variables(path) for path in datasets}
+    groups = {
+        str(path): tuple(sorted(files_by_product[path])) for path in datasets
+    }
+    _init_selection(groups)
+    st.checkbox(
+        "All variables",
+        key=_SELECT_ALL,
+        on_change=_select_all_changed,
+        args=(groups,),
+    )
+    for path in datasets:
+        group = str(path)
+        variables = groups[group]
+        st.checkbox(
+            path.name,
+            key=_product_key(group),
+            on_change=_product_changed,
+            args=(group, groups),
+            help=_product_help(path),
+        )
+        _, boxes = st.columns([0.08, 0.92])
+        with boxes:
+            for variable in variables:
+                st.checkbox(
+                    variable,
+                    key=_variable_key(group, variable),
+                    on_change=_variable_changed,
+                    args=(group, groups),
+                    help=_variable_help(path, variable, files_by_product[path][variable]),
+                )
+
+selection = {
+    path: tuple(
+        variable
+        for variable in groups[str(path)]
+        if st.session_state.get(_variable_key(str(path), variable), True)
+    )
+    for path in datasets
+}
+selection = {path: variables for path, variables in selection.items() if variables}
+selected_datasets = [path for path in datasets if path in selection]
+
 st.title("Soberana Toolkit")
 composite = _composite_caption(anchor)
 if composite:
     st.caption(composite)
 st.caption(f"Date: {chosen}")
+if not selected_datasets:
+    st.info("No variables selected. Tick at least one variable in the sidebar.")
+    st.stop()
 
 for index in range(n_plots):
     plot_column, histogram_column = st.columns([3, 1])
@@ -643,22 +975,19 @@ for index in range(n_plots):
     with plot_column, st.container(border=True):
         product = st.selectbox(
             "Product",
-            datasets,
+            selected_datasets,
             format_func=lambda path: path.name,
             key=f"product_{index}",
         )
         variable_files = discover_dataset_variables(product)
-        variable_names = _usable_variables(variable_files)
+        variable_names = _usable_variables(variable_files, selection.get(product))
         if not variable_names:
             st.warning(f"No variables with data found in {product.name}.")
             continue
         current = st.session_state.get(f"variable_{index}")
         if current not in variable_names:  # product changed since the widget was stored
             current = variable_names[0]
-        description = load_variable_description(product.name, current)
-        if description is None:
-            with open_netcdf(variable_files[current]) as dataset:
-                description = dataset[current].attrs.get("description")
+        description = _variable_help(product, current, variable_files[current])
         variable = st.selectbox(
             "Variable", variable_names, key=f"variable_{index}",
             help=description,
@@ -781,7 +1110,7 @@ for column, name, label in (
     (count_columns[1], S1_NAME, "Sentinel-1"),
 ):
     with column:
-        product = _find(datasets, name)
+        product = _find(selected_datasets, name)
         count_paths = sorted(product.glob("n_valid*.nc")) if product else []
         if not count_paths:
             st.info(f"No {label} valid-pixel products ({name}/n_valid*.nc) found.")
@@ -813,29 +1142,69 @@ for column, name, label in (
 
 st.divider()
 s2 = _find(datasets, S2_NAME)
-s2_files = discover_dataset_variables(s2) if s2 else {}
-class_files = {name: s2_files[name] for name in SCL_CLASS_STYLES if name in s2_files}
-missing_class_names = sorted(set(SCL_CLASS_STYLES) - class_files.keys())
-if s2 is None or not class_files:
-    st.info(f"SCL class fractions come from {S2_NAME}; none found.")
+classifications = _classifications(selected_datasets, selection)
+classification: Classification | None = None
+class_files: dict[str, Path] = {}
+class_labels: dict[str, str] = {}
+missing_class_names: list[str] = []
+if not classifications:
+    st.info("No class rasters found under data/derived.")
 else:
+    classification_labels = [item.label for item in classifications]
+    current_label = st.session_state.get("classification")
+    if current_label not in classification_labels:
+        current_label = classification_labels[0]
+    current_classification = next(
+        item for item in classifications if item.label == current_label
+    )
+    chosen_classification = st.selectbox(
+        "Classification",
+        classification_labels,
+        key="classification",
+        help=_classification_help(current_classification),
+    )
+    classification = next(
+        item for item in classifications if item.label == chosen_classification
+    )
+    class_files = dict(classification.class_files)
+    class_labels = classification.labels()
+    missing_class_names = []
+    if classification.kind == "fractions":
+        s2_variable_files = discover_dataset_variables(s2) if s2 else {}
+        missing_class_names = sorted(
+            name for name in SCL_CLASS_STYLES if name not in s2_variable_files
+        )
+    current_product = st.session_state.get("scl_product")
+    if current_product not in selected_datasets:
+        current_product = s2 if s2 in selected_datasets else selected_datasets[0]
     scl_product = st.selectbox(
-        "SCL statistics product",
-        datasets,
-        index=datasets.index(s2),
+        "Statistics product",
+        selected_datasets,
+        index=selected_datasets.index(current_product),
         format_func=lambda path: path.name,
         key="scl_product",
+        help=_product_help(current_product),
     )
     scl_files = discover_dataset_variables(scl_product)
     scl_options = [
         name
-        for name in _usable_variables(scl_files)
-        if name not in SCL_CLASS_STYLES
+        for name in _usable_variables(scl_files, selection.get(scl_product))
+        if name not in class_files
     ]
     if not scl_options:
-        st.info(f"No variables in {scl_product.name} for SCL statistics.")
+        st.info(
+            f"No variables in {scl_product.name} to compare by {classification.label} class."
+        )
     else:
-        scl_variable = st.selectbox("SCL statistics variable", scl_options, key="scl_variable")
+        current_variable = st.session_state.get("scl_variable")
+        if current_variable not in scl_options:
+            current_variable = scl_options[0]
+        variable_help = _variable_help(
+            scl_product, current_variable, scl_files[current_variable]
+        )
+        scl_variable = st.selectbox(
+            "Statistics variable", scl_options, key="scl_variable", help=variable_help
+        )
         variable_path = scl_files[scl_variable]
         time_index = None
         units = None
@@ -850,105 +1219,125 @@ else:
             st.warning(str(error))
             time_dim = None
         if time_dim is None:
-            st.info(f"{scl_variable} has no time axis; SCL comparisons need a temporal variable.")
-        elif time_index is not None:
-            st.subheader(f"{scl_variable} by SCL class · {scl_product.name}")
-            st.caption(
-                "Pixels contribute fractionally according to each monthly SCL fraction from "
-                f"{S2_NAME}—no hard class threshold. Histograms are normalized within each class; "
-                "values beyond the 1st and 99th percentiles are included in the outer bins. "
-                "Time-series lines show fraction-weighted spatial medians, which are less "
-                "sensitive to isolated outliers. Legend support is in fractional pixels."
+            st.info(
+                f"{scl_variable} has no time axis; class comparisons need a temporal variable."
             )
+        elif time_index is not None:
+            st.subheader(
+                f"{scl_variable} by {classification.label} class · {scl_product.name}"
+            )
+            if classification.kind == "fractions":
+                st.caption(
+                    "Pixels contribute fractionally according to each monthly SCL fraction from "
+                    f"{S2_NAME}—no hard class threshold. Histograms are normalized within each "
+                    "class; values beyond the 1st and 99th percentiles are included in the outer "
+                    "bins. Time-series lines show fraction-weighted spatial medians, which are "
+                    "less sensitive to isolated outliers. Legend support is in fractional pixels."
+                )
+            else:
+                class_variable, class_path = classification.class_files[0]
+                st.caption(
+                    f"Every pixel contributes to exactly one class from {class_path.name} · "
+                    f"{class_variable} ({classification.label}), using the hard categorical map. "
+                    "Pixels outside the map are ignored. Histograms are normalized within each "
+                    "class; values beyond the 1st and 99th percentiles are included in the outer "
+                    "bins. Time-series lines show class medians, which are less sensitive to "
+                    "isolated outliers. Support is in pixels."
+                )
             if missing_class_names:
                 st.warning(
                     "Missing SCL fraction rasters: "
                     + ", ".join(SCL_CLASS_STYLES[name][0] for name in missing_class_names)
                 )
             else:
-                class_signatures = tuple(
-                    (name, str(path), path.stat().st_mtime_ns, path.stat().st_size)
-                    for name, path in class_files.items()
-                )
                 product_stat = variable_path.stat()
                 statistics_args = (
                     str(variable_path),
                     scl_variable,
                     (product_stat.st_mtime_ns, product_stat.st_size),
-                    class_signatures,
+                    classification.kind,
+                    classification.signatures(),
+                    classification.styles,
                 )
-                class_stats = _cached_scl_class_statistics(
-                    *statistics_args, time_index=None, include_histograms=False
-                )
-                class_histograms = _cached_scl_class_statistics(
-                    *statistics_args, time_index=time_index, include_histograms=True
-                )
-                histogram_column, series_column = st.columns(2)
-                with histogram_column:
-                    histogram = go.Figure()
-                    histogram_trace_count = 0
-                    for class_name, stats in class_stats["classes"].items():
-                        monthly_histogram = class_histograms["classes"][class_name]["histograms"][0]
-                        if monthly_histogram is None:
-                            continue
-                        edges = np.asarray(monthly_histogram["edges"])
-                        histogram.add_trace(
-                            go.Bar(
-                                x=(edges[:-1] + edges[1:]) / 2,
-                                y=monthly_histogram["probability"],
-                                width=np.diff(edges),
-                                name=(
-                                    f"{stats['label']} "
-                                    f"(support {monthly_histogram['support']:.1f} px)"
-                                ),
-                                marker_color=stats["color"],
-                                opacity=0.55,
-                                hovertemplate=(
-                                    f"{scl_variable}=%{{x}}<br>weighted probability=%{{y:.3f}}"
-                                    "<extra>%{fullData.name}</extra>"
-                                ),
+                try:
+                    class_stats = _cached_class_statistics(
+                        *statistics_args, time_index=None, include_histograms=False
+                    )
+                    class_histograms = _cached_class_statistics(
+                        *statistics_args, time_index=time_index, include_histograms=True
+                    )
+                except ValueError as error:
+                    st.warning(str(error))
+                    class_stats = None
+                if class_stats is not None:
+                    histogram_column, series_column = st.columns(2)
+                    with histogram_column:
+                        histogram = go.Figure()
+                        histogram_trace_count = 0
+                        for class_name, stats in class_stats["classes"].items():
+                            monthly_histogram = class_histograms["classes"][class_name][
+                                "histograms"
+                            ][0]
+                            if monthly_histogram is None:
+                                continue
+                            edges = np.asarray(monthly_histogram["edges"])
+                            histogram.add_trace(
+                                go.Bar(
+                                    x=(edges[:-1] + edges[1:]) / 2,
+                                    y=monthly_histogram["probability"],
+                                    width=np.diff(edges),
+                                    name=(
+                                        f"{stats['label']} "
+                                        f"(support {monthly_histogram['support']:.1f} px)"
+                                    ),
+                                    marker_color=stats["color"],
+                                    opacity=0.55,
+                                    hovertemplate=(
+                                        f"{scl_variable}=%{{x}}<br>weighted probability="
+                                        "%{y:.3f}<extra>%{fullData.name}</extra>"
+                                    ),
+                                )
                             )
-                        )
-                        histogram_trace_count += 1
-                    if histogram_trace_count:
-                        histogram.update_layout(
-                            title=f"Distribution · {chosen}",
-                            xaxis_title=f"{scl_variable}{f' ({units})' if units else ''}",
-                            yaxis_title="Weighted probability",
-                            barmode="overlay",
-                            bargap=0,
+                            histogram_trace_count += 1
+                        if histogram_trace_count:
+                            histogram.update_layout(
+                                title=f"Distribution · {chosen}",
+                                xaxis_title=f"{scl_variable}{f' ({units})' if units else ''}",
+                                yaxis_title="Weighted probability",
+                                barmode="overlay",
+                                bargap=0,
+                                margin={"l": 20, "r": 20, "t": 50, "b": 20},
+                            )
+                            st.plotly_chart(histogram, width="stretch", key="scl_histogram")
+                        else:
+                            st.info(f"No class-weighted values are available for {chosen}.")
+
+                    with series_column:
+                        series = go.Figure()
+                        for stats in class_stats["classes"].values():
+                            series.add_trace(
+                                go.Scatter(
+                                    x=class_stats["times"],
+                                    y=stats["medians"],
+                                    mode="lines+markers",
+                                    name=stats["label"],
+                                    line={"color": stats["color"]},
+                                    customdata=stats["support"],
+                                    hovertemplate=(
+                                        "%{x}<br>class median=%{y:.4g}"
+                                        "<br>pixel support=%{customdata:.1f}"
+                                        "<extra>%{fullData.name}</extra>"
+                                    ),
+                                )
+                            )
+                        series.update_layout(
+                            title="Time series · class median",
+                            xaxis_title="Month",
+                            yaxis_title=f"{scl_variable}{f' ({units})' if units else ''}",
                             margin={"l": 20, "r": 20, "t": 50, "b": 20},
                         )
-                        st.plotly_chart(histogram, width="stretch", key="scl_histogram")
-                    else:
-                        st.info(f"No class-weighted values are available for {chosen}.")
-
-                with series_column:
-                    series = go.Figure()
-                    for stats in class_stats["classes"].values():
-                        series.add_trace(
-                            go.Scatter(
-                                x=class_stats["times"],
-                                y=stats["medians"],
-                                mode="lines+markers",
-                                name=stats["label"],
-                                line={"color": stats["color"]},
-                                customdata=stats["support"],
-                                hovertemplate=(
-                                    "%{x}<br>fraction-weighted median=%{y:.4g}"
-                                    "<br>fractional pixel support=%{customdata:.1f}"
-                                    "<extra>%{fullData.name}</extra>"
-                                ),
-                            )
-                        )
-                    series.update_layout(
-                        title="Time series · fraction-weighted median",
-                        xaxis_title="Month",
-                        yaxis_title=f"{scl_variable}{f' ({units})' if units else ''}",
-                        margin={"l": 20, "r": 20, "t": 50, "b": 20},
-                    )
-                    series.update_xaxes(type="date")
-                    st.plotly_chart(series, width="stretch", key="scl_series")
+                        series.update_xaxes(type="date")
+                        st.plotly_chart(series, width="stretch", key="scl_series")
 
 
 st.divider()
@@ -959,17 +1348,33 @@ for column, side in ((pair_columns[0], "X"), (pair_columns[1], "Y")):
     with column:
         product = st.selectbox(
             f"{side} product",
-            datasets,
+            selected_datasets,
             format_func=lambda path: path.name,
             key=f"stat_{side}_product",
         )
         files = discover_dataset_variables(product)
-        names = _usable_variables(files)
+        names = _usable_variables(files, selection.get(product))
         if names:
             variable = st.selectbox(f"{side} variable", names, key=f"stat_{side}_variable")
             pair_choices[side] = (files[variable], variable)
 
 if len(pair_choices) == 2:
+    pair_class = ALL_PIXELS
+    pair_class_label = "All pixels"
+    if classification is not None:
+        pair_class = st.selectbox(
+            f"{classification.label} class",
+            [ALL_PIXELS, *(key for key, _, _ in classification.styles)],
+            format_func=lambda name: (
+                "None (all pixels)" if name == ALL_PIXELS else class_labels[name]
+            ),
+            key="pair_class",
+            help="All pixels compares every valid pixel. A class restricts both variables to "
+            "pixels in that class; SCL uses each pixel's largest fraction. The class map must "
+            "share the product grid.",
+        )
+        if pair_class != ALL_PIXELS:
+            pair_class_label = class_labels[pair_class]
     pair_scale = st.checkbox(
         "Scale to [-1, 1]",
         value=True,
@@ -978,8 +1383,13 @@ if len(pair_choices) == 2:
         "[-1, 1] for comparison. Off: plot the stored values as they are.",
     )
     try:
+        mask = (
+            None
+            if pair_class == ALL_PIXELS
+            else _class_mask(classification, pair_class, chosen)
+        )
         x_values, y_values, removed = _paired_values(
-            *pair_choices["X"], *pair_choices["Y"], chosen, scale=pair_scale
+            *pair_choices["X"], *pair_choices["Y"], chosen, scale=pair_scale, mask=mask
         )
     except ValueError as error:
         st.warning(str(error))
@@ -1041,7 +1451,9 @@ if len(pair_choices) == 2:
                 )
             )
             figure.update_layout(
-                title=f"{y_label} vs {x_label} · {chosen}{suffix}",
+                title=(
+                    f"{y_label} vs {x_label} · {chosen} · {pair_class_label}{suffix}"
+                ),
                 xaxis_title=x_axis[0],
                 yaxis_title=y_axis[0],
                 margin={"l": 20, "r": 20, "t": 50, "b": 20},
@@ -1049,42 +1461,52 @@ if len(pair_choices) == 2:
             figure.update_xaxes(range=list(x_axis[1]))
             figure.update_yaxes(range=list(y_axis[1]))
             st.plotly_chart(figure, width="stretch", key="pair_scatter")
+            class_note = (
+                f" Compared within the {pair_class_label} class only."
+                if pair_class != ALL_PIXELS
+                else ""
+            )
             if pair_scale:
                 st.caption(
                     "Outliers removed per variable with the 1.5 × IQR rule for this date before "
                     f"scaling each variable linearly to [-1, 1]; **{removed:,} pixels removed**. "
                     "Correlations use the cleaned, scaled values; slope is in scaled units."
+                    + class_note
                 )
             else:
                 st.caption(
                     "Stored values compared as they are, with no outlier removal or scaling. "
-                    "Slope is in the variable's own units."
+                    "Slope is in the variable's own units." + class_note
                 )
 
 
 st.divider()
 st.subheader("Time series pair · AOI")
-timeseries_datasets = _timeseries_datasets(datasets)
+timeseries_datasets = _timeseries_datasets(selected_datasets, selection)
 if not timeseries_datasets:
     st.info("No temporal datasets with non-SCL variables were found.")
 else:
-    class_signatures = tuple(
-        (name, str(path), path.stat().st_mtime_ns, path.stat().st_size)
-        for name, path in class_files.items()
+    class_options = (
+        [ALL_PIXELS]
+        if classification is None
+        else [*(key for key, _, _ in classification.styles), ALL_PIXELS]
     )
     class_name = st.selectbox(
-        "SCL class",
-        [*(name for name in SCL_CLASS_STYLES if name in class_files), ALL_PIXELS],
-        format_func=_class_label,
+        f"{classification.label if classification else 'Class'} class",
+        class_options,
+        format_func=lambda name: (
+            "None (all pixels)" if name == ALL_PIXELS else class_labels[name]
+        ),
         key="ts_class",
-        help="Water, Soil and Vegetation weight pixels by the SCL fractions, so the product "
-        "must share the Sentinel-2 grid. None takes the median over every valid pixel on the "
+        help="A class weights pixels by its SCL fraction or categorical map, so the product "
+        "must share that source's grid. None takes the median over every valid pixel on the "
         "product's own grid, which lets coarse products such as CHIRPS be compared.",
     )
-    if not class_files:
-        st.caption(
-            f"No SCL class rasters in {S2_NAME}; only the all-pixel series is available."
-        )
+    class_label = (
+        "None (all pixels)" if class_name == ALL_PIXELS else class_labels[class_name]
+    )
+    if classification is None:
+        st.caption("No class rasters found; only the all-pixel series is available.")
     ts_columns = st.columns(2)
     ts_choices = {}
     for column, side in ((ts_columns[0], "X"), (ts_columns[1], "Y")):
@@ -1101,7 +1523,7 @@ else:
                 key=f"ts_{side}_product",
             )
             files = discover_dataset_variables(product)
-            names = _timeseries_variables(files)
+            names = _timeseries_variables(files, selection.get(product))
             if names:
                 variable = st.selectbox(f"{side} variable", names, key=f"ts_{side}_variable")
                 ts_choices[side] = (files[variable], variable)
@@ -1113,7 +1535,7 @@ else:
                 stat = path.stat()
                 times, medians = _class_series(
                     str(path), variable, (stat.st_mtime_ns, stat.st_size),
-                    class_signatures, class_name,
+                    classification, class_name,
                 )
                 series[side] = (times, medians)
         except ValueError as error:
@@ -1196,8 +1618,8 @@ else:
             )
             figure.update_layout(
                 title=(
-                    f"{'All-pixel' if class_name == ALL_PIXELS else 'Fraction-weighted'} median · "
-                    f"{_class_label(class_name)} · {mode.lower()}"
+                    f"{'All-pixel' if class_name == ALL_PIXELS else 'Class'} median · "
+                    f"{class_label} · {mode.lower()}"
                 ),
                 yaxis={"title": axis_title},
                 margin={"l": 20, "r": 20, "t": 50, "b": 20},
@@ -1235,12 +1657,18 @@ else:
             ):
                 st.session_state["ts_find_active"] = True
             if st.session_state.get("ts_find_active"):
-                scan_key = (class_name, mode, MAX_LAG, TOP_N)
+                selected_signature = tuple(
+                    sorted((path.name, variables) for path, variables in selection.items())
+                )
+                scan_key = (
+                    classification.label if classification else None,
+                    class_name, mode, MAX_LAG, TOP_N, selected_signature,
+                )
                 scans = dict(st.session_state.get("ts_find_scans") or {})
                 if scan_key not in scans:
                     scans[scan_key] = _cached_ranked_lag_pairs(
-                        _series_candidates(timeseries_datasets),
-                        class_signatures,
+                        _series_candidates(timeseries_datasets, selection),
+                        classification,
                         class_name,
                         mode,
                     )
@@ -1249,7 +1677,7 @@ else:
                 st.markdown(
                     f"**Top {TOP_N} correlated pairs across all temporal variables** · ranked "
                     "by |Pearson r| · "
-                    f"{_class_label(class_name)} · {mode.lower()}"
+                    f"{class_label} · {mode.lower()}"
                 )
                 for lag, tab in enumerate(
                     st.tabs([f"Lag {lag}" for lag in range(MAX_LAG + 1)])
