@@ -1,0 +1,35 @@
+# DeltaDTM v1.1, published 2024; no single acquisition date published.
+# Source windows: Copernicus GLO-30 2011-2015, ICESat-2 ATL08 2018-10-14 to 2023-06-22,
+# GEDI L2A 2019-04-18 to 2023-03-16, and ESA WorldCover 2021.
+# GEE Community Catalog entry checked 2026-12-07; value 30 is used as the clip sentinel.
+name: deltadtm
+group: terrain
+grid: utm28_30m
+static: true
+
+aoi:
+  geojson: data/aoi/site.geojson
+
+source:
+  kind: earth-engine
+  asset_id: projects/sat-io/open-datasets/DELTARES/deltadtm_v1-1
+  band: b1
+  provider: Deltares and TU Delft, via Google Earth Engine Community Catalog
+  citation: "Pronk et al. 2024, Scientific Data 11:273, doi:10.1038/s41597-024-03091-9"
+  license: CC BY 4.0
+  ee_project: "${EE_PROJECT}"
+  acquisition_date: "no single acquisition date published"
+  source_window: "Static model published 2024; Copernicus GLO-30 acquisitions 2011-2015; ICESat-2 ATL08 2018-10-14 to 2023-06-22; GEDI L2A 2019-04-18 to 2023-03-16; ESA WorldCover 2021."
+  native_resolution: 30
+  units: m
+  masked_values: [30]
+  description: "DeltaDTM v1.1 coastal digital terrain model; metre elevations above the EGM2008 geoid."
+
+processing:
+  resample: bilinear
+
+output:
+  dir: data/derived/deltadtm
+  file: deltadtm.nc
+  variable: dem
+  valid_mask: deltadtm_valid
