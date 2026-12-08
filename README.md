@@ -121,11 +121,12 @@ so split multi-year products by year first.
 
 ## Risk maps from weighted layers
 
-The browser can combine two raster layers into one heuristic risk index: reduce each layer over
-a date window (max, median, mean, min, or max of annual means), optionally invert it so low
-values mean higher risk, scale it to [0, 1], then average with weights. Static rasters such as
-HAND skip the window. The recipe and formula are shown with the map, and the recipe can be
-downloaded as YAML. The optional class restriction uses selected class maps such as
+The browser can combine two raster layers into one heuristic risk index. Max, median, mean,
+minimum, max of annual means, and maximum rolling two-year AUC use the full available time
+series; a single trapezoidal area-under-the-curve (AUC) uses a selected date window and reports
+index-days. Static rasters such as HAND skip temporal aggregation. Layers can be inverted,
+scaled to [0, 1], then averaged with weights. The recipe and formula are shown with the map, and
+the recipe can be downloaded as YAML. The optional class restriction uses selected class maps such as
 `geosenegal_occsol`; binary masks such as channel/not-channel are excluded. Pixels outside the
 chosen class are blank.
 

@@ -1,9 +1,4 @@
-"""Reduce raster layers over time and combine them into a risk index.
-
-The browser's risk-map builder uses these helpers. A layer is reduced over a date
-window, optionally inverted so low values mean high risk, scaled to [0, 1], then
-combined with weights. All layers must end up on one grid before combining.
-"""
+"""Aggregate raster time series and combine layers into a risk index."""
 
 import numpy as np
 import rioxarray  # noqa: F401
@@ -11,11 +6,13 @@ import xarray as xr
 from rasterio.enums import Resampling
 
 REDUCERS = {
-    "max": "Maximum",
-    "median": "Median",
-    "mean": "Mean",
-    "min": "Minimum",
-    "max_annual_mean": "Max of annual means",
+    "max": "Maximum over full series",
+    "median": "Median over full series",
+    "mean": "Mean over full series",
+    "min": "Minimum over full series",
+    "max_annual_mean": "Maximum annual mean over full series",
+    "max_rolling_2year_integral": "Maximum rolling 2-year integral (AUC)",
+    "integral": "Integral (AUC; needs a date window)",
 }
 SCALINGS = {
     "minmax": "Min-max [0, 1]",
@@ -31,16 +28,18 @@ def time_dimension(data: xr.DataArray) -> str | None:
 def reduce_time(
     data: xr.DataArray,
     *,
-    start: object,
-    end: object,
     reducer: str,
+    start: object | None = None,
+    end: object | None = None,
     time_dim: str | None = None,
 ) -> xr.DataArray:
-    """Reduce a temporal raster to one map over the inclusive date window.
+    """Aggregate a temporal raster to one map.
 
-    ``reducer`` is a key of :data:`REDUCERS`, or ``"static"`` for a raster without a
-    date axis. ``max_annual_mean`` first averages each calendar year, then takes the
-    per-pixel maximum across years, matching the multi-year CRSI method.
+    All reducers except ``integral`` use the complete time series. The integral is
+    trapezoidal area-under-the-curve in value-days over an inclusive date window;
+    adjacent intervals with a NaN endpoint are omitted. ``max_annual_mean`` takes
+    the maximum annual mean. ``max_rolling_2year_integral`` computes trapezoidal AUC
+    for each fully covered, rolling two-calendar-year window, then takes the maximum.
     """
     if reducer == "static":
         return data
@@ -52,20 +51,70 @@ def reduce_time(
         raise ValueError("a temporal reducer needs a time dimension")
 
     times = np.asarray(data[time_dim].values).astype("datetime64[ns]")
-    keep = (times >= np.datetime64(start, "ns")) & (times <= np.datetime64(end, "ns"))
-    if not keep.any():
-        raise ValueError("no periods fall inside the selected window")
-    window = data.isel({time_dim: keep})
-    if reducer != "max_annual_mean":
-        return _with_crs(getattr(window, reducer)(time_dim, skipna=True), crs)
+    if reducer in {"integral", "max_rolling_2year_integral"} and np.any(
+        np.diff(times) <= np.timedelta64(0, "ns")
+    ):
+        raise ValueError("time coordinates must be strictly increasing")
+    if reducer == "integral":
+        if start is None or end is None:
+            raise ValueError("integral requires a start and end date")
+        # End date is inclusive, including daily products with timestamps after midnight.
+        keep = (times >= np.datetime64(start, "D")) & (
+            times < np.datetime64(end, "D") + np.timedelta64(1, "D")
+        )
+        selected = data.isel({time_dim: keep})
+        selected_times = times[keep]
+        if selected.sizes[time_dim] < 2:
+            raise ValueError("integral needs at least two periods inside the selected window")
+        values = np.asarray(selected.transpose(time_dim, ...).values, dtype=float)
+        result_values = _trapezoid_auc(values, selected_times)
+        result = selected.isel({time_dim: 0}, drop=True).copy(data=result_values)
+        return _with_crs(result, crs)
 
-    years = np.asarray(window[time_dim].values).astype("datetime64[Y]").astype(int) + 1970
+    if reducer in {"max", "median", "mean", "min"}:
+        return _with_crs(getattr(data, reducer)(time_dim, skipna=True), crs)
+
+    years = times.astype("datetime64[Y]").astype(int) + 1970
+    if reducer == "max_rolling_2year_integral":
+        start_year, end_year = int(years.min()), int(years.max())
+        values = np.asarray(data.transpose(time_dim, ...).values, dtype=float)
+        windows = []
+        for year in range(start_year, end_year - 1):
+            start = np.datetime64(f"{year}-01-01", "ns")
+            end = np.datetime64(f"{year + 2}-01-01", "ns")
+            if times[0] > start or times[-1] < end:
+                continue
+            keep = (times >= start) & (times <= end)
+            if keep.sum() < 2:
+                continue
+            window_auc = _trapezoid_auc(values[keep], times[keep])
+            first = int(np.flatnonzero(keep)[0])
+            windows.append(data.isel({time_dim: first}, drop=True).copy(data=window_auc))
+        if not windows:
+            raise ValueError("no fully covered rolling two-calendar-year window in this series")
+        result = xr.concat(windows, dim="_window").max("_window", skipna=True)
+        return _with_crs(result, crs)
+
     annual = [
-        window.isel({time_dim: years == year}).mean(time_dim, skipna=True)
+        data.isel({time_dim: years == year}).mean(time_dim, skipna=True)
         for year in np.unique(years)
     ]
-    result = xr.concat(annual, dim="_year").max("_year", skipna=True)
-    return _with_crs(result, crs)
+    annual_means = xr.concat(annual, dim=xr.DataArray(np.unique(years), dims="_year"))
+    if reducer == "max_annual_mean":
+        return _with_crs(annual_means.max("_year", skipna=True), crs)
+
+    raise ValueError(f"unknown reducer {reducer!r}")
+
+
+def _trapezoid_auc(values: np.ndarray, times: np.ndarray) -> np.ndarray:
+    """Trapezoid AUC in value-days, omitting intervals with a NaN endpoint."""
+    days = (times - times[0]) / np.timedelta64(1, "D")
+    intervals = np.diff(days).reshape((-1,) + (1,) * (values.ndim - 1))
+    valid = np.isfinite(values[:-1]) & np.isfinite(values[1:])
+    trapezoids = (values[:-1] + values[1:]) * 0.5 * intervals
+    result = np.where(valid, trapezoids, 0.0).sum(axis=0)
+    result[~valid.any(axis=0)] = np.nan
+    return result
 
 
 def _with_crs(data: xr.DataArray, crs) -> xr.DataArray:
