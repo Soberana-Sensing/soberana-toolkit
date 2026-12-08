@@ -20,8 +20,8 @@ jobs:
           python-version: "3.12"
 
       - name: Install package and test dependencies
-        # serve is included so the Streamlit app smoke tests run instead of being skipped
-        run: python -m pip install -e ".[dev,serve]"
+        # serve and phenology are included so their optional-feature tests run instead of being skipped
+        run: python -m pip install -e ".[dev,serve,phenology]"
 
       - name: Run tests
         run: python -m pytest

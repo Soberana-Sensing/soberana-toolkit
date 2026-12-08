@@ -1,7 +1,12 @@
 import numpy as np
-import pandas as pd
 import pytest
 import xarray as xr
+
+pytest.importorskip("pandas")
+pytest.importorskip("scipy")
+pytest.importorskip("statsmodels")
+
+import pandas as pd
 
 from soberana_toolkit.analysis.phenology import annual_phenometrics, num_seasons, phenometrics
 
