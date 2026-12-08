@@ -984,8 +984,7 @@ with st.sidebar:
             args=(group, groups),
             help=_product_help(path),
         )
-        _, boxes = st.columns([0.08, 0.92])
-        with boxes:
+        with st.expander(f"Variables ({len(variables)})", expanded=False):
             for variable in variables:
                 st.checkbox(
                     variable,
