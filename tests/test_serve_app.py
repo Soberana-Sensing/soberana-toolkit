@@ -786,6 +786,15 @@ def test_app_unticked_product_leaves_every_selector(project):
         assert all(Path(option).name != "dem" for option in app.selectbox(key=key).options)
 
 
+def test_sidebar_variables_are_collapsed_per_product(project):
+    app = run_app()
+    expanders = [(item.label, item.proto.expanded) for item in app.get("expander")]
+    assert ("Variables (6)", False) in expanders
+    assert ("Variables (1)", False) in expanders
+    assert app.checkbox(key=f"{S2_SELECTION}_NDVI")
+    assert app.checkbox(key="variables_data/derived/dem_elevation")
+
+
 def test_app_all_variables_checkbox_clears_and_restores(project):
     app = run_app()
     app.checkbox(key="variables_all").set_value(False).run()
