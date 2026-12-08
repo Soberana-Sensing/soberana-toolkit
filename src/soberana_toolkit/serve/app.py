@@ -40,6 +40,7 @@ S1_NAME = "s1_grd_monthly"
 PLOT_COUNTS = (1, 2, 4, 6, 8)
 MAX_LAG = 6
 TOP_N = 10
+PHENOLOGY_MIN_PERIODS = 6
 ICON = Path(__file__).with_name("assets") / "favicon.png"
 
 
@@ -633,19 +634,64 @@ def _month_anomalies(times: list, values: np.ndarray) -> np.ndarray:
     return anomalies
 
 
-def _lag_statistics(x: np.ndarray, y: np.ndarray, max_lag: int = MAX_LAG) -> list[dict]:
-    rows = []
-    for lag in range(max_lag + 1):
-        a, b = x[: max(x.size - lag, 0)], y[lag:]
-        keep = np.isfinite(a) & np.isfinite(b)
-        metrics = _pair_statistics(a[keep], b[keep])
-        rows.append({
-            "X leads by (months)": lag,
-            "Months": int(keep.sum()),
-            "Pearson r": None if metrics is None else round(metrics["pearson"], 3),
-            "Spearman ρ": None if metrics is None else round(metrics["spearman"], 3),
-        })
-    return rows
+def _phenology_dataframe(rows: list[dict]) -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {
+                "Year": row["year"],
+                "Periods": row["periods"],
+                "SOS": row["sos"],
+                "POS": row["pos"],
+                "EOS": row["eos"],
+                "LOS (days)": row["los"],
+                "Peak": row["peak"],
+                "Note": row["note"],
+            }
+            for row in rows
+        ]
+    )
+
+
+def _phenology_figure(
+    times: list, values: np.ndarray, rows: list[dict], title: str
+) -> go.Figure:
+    figure = go.Figure(
+        go.Scatter(
+            x=times,
+            y=values,
+            mode="lines+markers",
+            name="class median",
+            line={"color": "#4C78A8"},
+        )
+    )
+    for key, label, color, symbol in (
+        ("sos", "SOS", "#54A24B", "triangle-up"),
+        ("pos", "POS", "#E45756", "diamond"),
+        ("eos", "EOS", "#F58518", "triangle-down"),
+    ):
+        pairs = [
+            (row[key], row[f"{key}_value"])
+            for row in rows
+            if row[key] is not None and row[f"{key}_value"] is not None
+        ]
+        if pairs:
+            figure.add_trace(
+                go.Scatter(
+                    x=[date for date, _ in pairs],
+                    y=[value for _, value in pairs],
+                    mode="markers",
+                    name=label,
+                    marker={"color": color, "symbol": symbol, "size": 11},
+                )
+            )
+    figure.update_layout(
+        title=title,
+        xaxis_title="Date",
+        yaxis_title="Vegetation index",
+        margin={"l": 20, "r": 20, "t": 50, "b": 20},
+    )
+    figure.update_xaxes(type="date")
+    return figure
 
 
 def _lag_correlations(x: np.ndarray, y: np.ndarray, max_lag: int = MAX_LAG) -> list[tuple]:
@@ -1481,7 +1527,7 @@ if len(pair_choices) == 2:
 
 
 st.divider()
-st.subheader("Time series pair · AOI")
+st.subheader("Time series analysis · AOI")
 timeseries_datasets = _timeseries_datasets(selected_datasets, selection)
 if not timeseries_datasets:
     st.info("No temporal datasets with non-SCL variables were found.")
@@ -1489,7 +1535,7 @@ else:
     class_options = (
         [ALL_PIXELS]
         if classification is None
-        else [*(key for key, _, _ in classification.styles), ALL_PIXELS]
+        else [ALL_PIXELS, *(key for key, _, _ in classification.styles)]
     )
     class_name = st.selectbox(
         f"{classification.label if classification else 'Class'} class",
@@ -1507,113 +1553,84 @@ else:
     )
     if classification is None:
         st.caption("No class rasters found; only the all-pixel series is available.")
-    ts_columns = st.columns(2)
-    ts_choices = {}
-    for column, side in ((ts_columns[0], "X"), (ts_columns[1], "Y")):
-        with column:
-            product = st.selectbox(
-                f"{side} product",
-                timeseries_datasets,
-                index=(
-                    timeseries_datasets.index(s2)
-                    if s2 in timeseries_datasets
-                    else 0
-                ),
-                format_func=lambda path: path.name,
-                key=f"ts_{side}_product",
-            )
-            files = discover_dataset_variables(product)
-            names = _timeseries_variables(files, selection.get(product))
-            if names:
-                variable = st.selectbox(f"{side} variable", names, key=f"ts_{side}_variable")
-                ts_choices[side] = (files[variable], variable)
 
-    if len(ts_choices) == 2:
-        series = {}
+    product = st.selectbox(
+        "Product",
+        timeseries_datasets,
+        index=(
+            timeseries_datasets.index(s2)
+            if s2 in timeseries_datasets
+            else 0
+        ),
+        format_func=lambda path: path.name,
+        key="ts_product",
+    )
+    files = discover_dataset_variables(product)
+    names = _timeseries_variables(files, selection.get(product))
+    if not names:
+        st.info("No temporal variables with finite values in this dataset.")
+    else:
+        variable = st.selectbox("Variable", names, key="ts_variable")
+        path = files[variable]
+        stat = path.stat()
+        series = None
         try:
-            for side, (path, variable) in ts_choices.items():
-                stat = path.stat()
-                times, medians = _class_series(
-                    str(path), variable, (stat.st_mtime_ns, stat.st_size),
-                    classification, class_name,
-                )
-                series[side] = (times, medians)
+            series = _class_series(
+                str(path), variable, (stat.st_mtime_ns, stat.st_size),
+                classification, class_name,
+            )
         except ValueError as error:
             st.warning(str(error))
-            series = {}
-        if len(series) == 2 and series["X"][0] != series["Y"][0]:
-            st.warning("X and Y do not share the same monthly timeline.")
-        elif len(series) == 2:
-            times = series["X"][0]
-            x_label, y_label = ts_choices["X"][1], ts_choices["Y"][1]
+
+        if series is not None:
+            times, medians = series
             mode = st.radio(
                 "Series",
                 ("Anomaly", "Raw"),
                 horizontal=True,
                 key="ts_mode",
                 help="Anomaly: each value minus the median of its calendar month across years. "
-                "Removes the seasonal cycle so only departures from normal are compared.",
+                "Removes the seasonal cycle so departures from normal stand out.",
             )
             ts_scale = st.checkbox(
                 "Scale to [-1, 1]",
                 value=True,
                 key="ts_scale",
-                help="On: drop outliers with the 1.5 × IQR rule, then stretch each series linearly "
+                help="On: drop outliers with the 1.5 x IQR rule, then stretch the series linearly "
                 "to [-1, 1]. Off: plot the stored (or anomaly) values as they are.",
             )
-            x_values, y_values = series["X"][1], series["Y"][1]
+
+            series_values = medians
             if mode == "Anomaly":
-                x_values = _month_anomalies(times, x_values)
-                y_values = _month_anomalies(times, y_values)
+                series_values = _month_anomalies(times, series_values)
             if ts_scale:
-                x_plot = _unit_range(x_values)
-                y_plot = _unit_range(y_values)
+                plotted = _unit_range(series_values)
                 axis_title = "Scaled to [-1, 1]"
                 name_suffix = " (scaled)"
             else:
-                # No scaling: X and Y keep their own units, so each gets its own axis.
-                x_plot, y_plot = x_values, y_values
-                axis_title = "Value"
+                plotted = series_values
+                axis_title = (
+                    f"{variable} anomaly" if mode == "Anomaly" else f"{variable} value"
+                )
                 name_suffix = ""
-            keep = np.isfinite(x_plot) & np.isfinite(y_plot)
-            metrics = _pair_statistics(x_plot[keep], y_plot[keep])
-            if metrics is None:
-                st.info(
-                    "Not enough valid months to compare. Anomalies need at least two years of "
-                    "data per calendar month; try Raw."
-                )
-            else:
-                cols = st.columns(3)
-                cols[0].metric("Months", f"{metrics['n']:,}")
-                cols[1].metric(
-                    "Pearson r",
-                    f"{metrics['pearson']:.3f}",
-                    help="Strength of a straight-line relationship between the two monthly "
-                    "series, from -1 to 1.",
-                )
-                cols[2].metric(
-                    "Spearman ρ",
-                    f"{metrics['spearman']:.3f}",
-                    help="Strength of a consistent up-or-down relationship between the two "
-                    "monthly series, from -1 to 1, based on ranks.",
-                )
-            figure = go.Figure()
-            figure.add_trace(
-                go.Scatter(
-                    x=times,
-                    y=x_plot,
-                    mode="lines+markers",
-                    name=f"{x_label}{name_suffix}",
-                    yaxis="y",
-                )
+
+            finite = int(np.isfinite(plotted).sum())
+            years = np.unique(np.asarray(times).astype("datetime64[Y]"))
+            cols = st.columns(2)
+            cols[0].metric(
+                "Periods",
+                f"{finite:,}",
+                help="Periods in the series with a finite class-median value.",
             )
-            figure.add_trace(
+            cols[1].metric("Years", f"{years.size:,}")
+
+            figure = go.Figure(
                 go.Scatter(
                     x=times,
-                    y=y_plot,
+                    y=plotted,
                     mode="lines+markers",
-                    name=f"{y_label}{name_suffix}",
-                    yaxis="y" if ts_scale else "y2",
+                    name=f"{variable}{name_suffix}",
+                    line={"color": "#4C78A8"},
                 )
             )
             figure.update_layout(
@@ -1621,36 +1638,66 @@ else:
                     f"{'All-pixel' if class_name == ALL_PIXELS else 'Class'} median · "
                     f"{class_label} · {mode.lower()}"
                 ),
-                yaxis={"title": axis_title},
+                xaxis_title="Date",
+                yaxis_title=axis_title,
                 margin={"l": 20, "r": 20, "t": 50, "b": 20},
             )
-            if not ts_scale:
-                figure.update_layout(
-                    yaxis2={
-                        "title": y_label,
-                        "overlaying": "y",
-                        "side": "right",
-                        "showgrid": False,
-                    },
-                    yaxis={"title": x_label},
-                )
             figure.update_xaxes(type="date")
             st.plotly_chart(figure, width="stretch", key="ts_series")
-            st.markdown("**Lag correlation** · does X lead Y?")
-            st.dataframe(
-                _lag_statistics(x_plot, y_plot), hide_index=True, width="stretch"
-            )
             st.caption(
-                "Raw monthly series correlate partly because of the shared seasonal cycle; "
-                "anomalies remove it. Each month's median uses only the years with data for that "
-                "month, so anomalies are noisy on short records. "
+                "Class-median series over the AOI. "
                 + (
-                    "Series are scaled over all months with the same outlier rule as the date "
-                    "scatter."
+                    "Anomaly is each value minus the median of its calendar month across years, "
+                    "which removes the seasonal cycle. "
+                    if mode == "Anomaly"
+                    else "Raw stored values. "
+                )
+                + (
+                    "Scaled to [-1, 1] after dropping 1.5 x IQR outliers."
                     if ts_scale
-                    else "Series use their stored units, with no outlier removal or scaling."
+                    else "No scaling or outlier removal."
                 )
             )
+
+            st.markdown("**Phenology** · TIMESAT metrics per calendar year")
+            if st.button("Compute phenology", key="ts_phenology"):
+                try:
+                    from soberana_toolkit.analysis.phenology import annual_phenometrics
+                except ImportError as error:
+                    st.warning(
+                        "Phenology needs the optional dependencies "
+                        f"({error}). Install with `pip install -e '.[phenology]'`."
+                    )
+                else:
+                    rows = annual_phenometrics(
+                        times, medians, min_periods=PHENOLOGY_MIN_PERIODS, window_length=3
+                    )
+                    st.plotly_chart(
+                        _phenology_figure(
+                            times,
+                            medians,
+                            rows,
+                            f"Phenology · {variable} · {class_label}",
+                        ),
+                        width="stretch",
+                        key="ts_phenology_plot",
+                    )
+                    st.dataframe(
+                        _phenology_dataframe(rows), hide_index=True, width="stretch"
+                    )
+                    st.caption(
+                        "One season per calendar year from the raw class-median series; the "
+                        "anomaly and scaling above are plotting choices only. SOS and EOS use the "
+                        "TIMESAT first-of-slope method, and LOS is their day difference. "
+                        f"Years with fewer than {PHENOLOGY_MIN_PERIODS} periods are listed with "
+                        "a note and no dates."
+                    )
+            else:
+                st.caption(
+                    "Computes start, peak and end of season, season length and peak value for "
+                    "each calendar year from the raw class-median series. Install the "
+                    "`phenology` extra if the button reports missing dependencies."
+                )
 
             if timeseries_datasets and st.button(
                 "Find top correlated pairs", key="ts_find"
@@ -1693,10 +1740,9 @@ else:
                                 "series."
                             )
                 st.caption(
-                    f"Lag 0 compares the same month; lags 1–{MAX_LAG} mean X leads Y by that "
+                    f"Lag 0 compares the same month; lags 1-{MAX_LAG} mean X leads Y by that "
                     "many months. "
                     "Ranking uses the absolute correlation; the sign in the table shows direction. "
                     "Switching Raw/Anomaly or SCL class recomputes the ranking. "
-                    "Only temporal variables are scanned — static products are excluded."
+                    "Only temporal variables are scanned - static products are excluded."
                 )
-

@@ -69,10 +69,12 @@ Install the toolkit into the consuming project's environment:
 python -m pip install -e /path/to/soberana-toolkit            # core
 python -m pip install -e "/path/to/soberana-toolkit[serve]"   # + the browser
 python -m pip install -e "/path/to/soberana-toolkit[hydrology]" # + HAND processing
+python -m pip install -e "/path/to/soberana-toolkit[phenology]" # + phenology metrics
 ```
 
 Python 3.10 or later. Core dependencies are openEO, xarray, rioxarray, netCDF4, pyproj, NumPy,
-and PyYAML. The `serve` extra adds Streamlit and Plotly; `hydrology` adds PyFlwDir.
+and PyYAML. The `serve` extra adds Streamlit and Plotly; `hydrology` adds PyFlwDir; `phenology`
+adds SciPy, statsmodels and pandas.
 
 ## HAND from a DEM
 
@@ -99,6 +101,23 @@ python -m soberana_toolkit.hydrology.hand \
 The `0.5 km2` stream threshold is illustrative, not a recommended cutoff. Choose it for the
 consuming project and inspect the output channel mask and conditioning delta before interpreting
 HAND values. Depression filling follows Wang and Liu (2006); HAND follows downstream D8 paths.
+
+## Phenology from a vegetation index
+
+`soberana_toolkit.analysis.phenology` turns a per-pixel vegetation-index series into phenometrics
+using the TIMESAT 3.3 methods: peak, start, end and length of season, valley, base, amplitude,
+rates of increase and decrease, and integrals. The algorithms are a vendored, adapted copy of
+[PhenoloPy](https://github.com/lewistrotter/PhenoloPy) (Apache-2.0, vendored 2026-12-08); the
+input can be NDVI, EVI, NDMI, or any continuous series.
+
+```sh
+python -m soberana_toolkit.analysis.phenology config/phenology/site_2020.yaml
+```
+
+The config names one input NetCDF and variable, the preprocessing, the SOS/EOS method, and the
+output path; see [`docs/phenology.md`](docs/phenology.md) and
+`examples/config/phenology/huachuan_2019.yaml`. The metrics assume one seasonal cycle per pixel,
+so split multi-year products by year first.
 
 ## Project layout
 

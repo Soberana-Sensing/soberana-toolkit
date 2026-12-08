@@ -8,6 +8,7 @@ from datetime import date
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 import rioxarray  # noqa: F401
 import xarray as xr
@@ -112,7 +113,7 @@ def test_app_one_plot_switches_to_temporal_product(project):
         "Valid images per pixel · 2024-01-01",
         "NDVI by SCL class · s2_l2a_monthly",
         "Pixel pairs · 2024-01-01",
-        "Time series pair · AOI",
+        "Time series analysis · AOI",
         "Variables",
     ]
     assert not app.warning
@@ -294,7 +295,7 @@ def test_app_statistics_use_a_legend_classification(project):
     assert not app.exception, [e.value for e in app.exception]
     assert "NDVI by landcover class · s2_l2a_monthly" in [s.value for s in app.subheader]
     assert app.selectbox(key="ts_class").options == [
-        "Savane (savanna)", "Forêt (forest)", "Mangrove (mangrove)", "None (all pixels)",
+        "None (all pixels)", "Savane (savanna)", "Forêt (forest)", "Mangrove (mangrove)",
     ]
     specs = [
         json.loads(chart.proto.spec)
@@ -484,9 +485,8 @@ def test_app_pixel_pair_refuses_different_grids(project):
 
 def test_app_time_series_products_exclude_static_datasets(project):
     app = run_app()
-    for side in ("X", "Y"):
-        options = app.selectbox(key=f"ts_{side}_product").options
-        assert [Path(option).name for option in options] == ["s2_l2a_monthly"]
+    options = app.selectbox(key="ts_product").options
+    assert [Path(option).name for option in options] == ["s2_l2a_monthly"]
 
 
 def test_app_time_series_all_pixels_pairs_a_product_on_another_grid(project):
@@ -508,16 +508,16 @@ def test_app_time_series_all_pixels_pairs_a_product_on_another_grid(project):
 
     app = run_app()
     assert app.selectbox(key="ts_class").options == [
-        "Water", "Soil", "Vegetation", "None (all pixels)",
+        "None (all pixels)", "Water", "Soil", "Vegetation",
     ]
     app.selectbox(key="ts_class").select("None (all pixels)").run()
-    app.selectbox(key="ts_X_product").select(Path("data/derived/chirps_monthly")).run()
-    app.selectbox(key="ts_X_variable").select("precipitation").run()
+    app.selectbox(key="ts_product").select(Path("data/derived/chirps_monthly")).run()
+    app.selectbox(key="ts_variable").select("precipitation").run()
     app.radio(key="ts_mode").set_value("Raw").run()
     assert not app.exception
     assert not app.warning, [w.value for w in app.warning]
     labels = [m.label for m in app.metric]
-    start = labels.index("Months")
+    start = labels.index("Periods")
     assert app.metric[start].value == str(TIMES.size)
 
 
@@ -525,13 +525,13 @@ def test_app_time_series_scl_class_still_uses_fraction_weighting(project):
     app = run_app()
     app.selectbox(key="ts_class").select("Water").run()
     assert not app.exception
-    app.selectbox(key="ts_Y_product").select(Path("data/derived/s2_l2a_monthly")).run()
-    app.selectbox(key="ts_Y_variable").select("NDVI").run()
+    app.selectbox(key="ts_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="ts_variable").select("NDVI").run()
     app.radio(key="ts_mode").set_value("Raw").run()
     assert not app.exception
     assert not app.warning
     labels = [m.label for m in app.metric]
-    start = labels.index("Months")
+    start = labels.index("Periods")
     assert app.metric[start].value == str(TIMES.size)
 
 
@@ -581,30 +581,55 @@ def test_app_aoi_scan_ranks_a_known_lagged_pair(project):
     assert any((table["X (leads)"] == "s2_l2a_monthly · lead").any() for table in raw)
 
 
-def test_app_aoi_time_series_pair_reports_lags(project):
+def test_app_aoi_time_series_reports_periods(project):
     app = run_app()
-    app.selectbox(key="ts_X_product").select(Path("data/derived/s2_l2a_monthly")).run()
-    app.selectbox(key="ts_Y_product").select(Path("data/derived/s2_l2a_monthly")).run()
-    app.selectbox(key="ts_Y_variable").select("NDVI").run()
+    app.selectbox(key="ts_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="ts_variable").select("NDVI").run()
+    app.radio(key="ts_mode").set_value("Raw").run()
     assert not app.exception
     assert not app.warning
-    assert any("Not enough valid months" in i.value for i in app.info)
-    app.radio(key="ts_mode").set_value("Raw").run()
     labels = [m.label for m in app.metric]
-    start = labels.index("Months")
-    assert labels[start:start + 3] == ["Months", "Pearson r", "Spearman ρ"]
+    start = labels.index("Periods")
+    assert labels[start:start + 2] == ["Periods", "Years"]
     assert app.metric[start].value == str(TIMES.size)
+    assert app.metric[start + 1].value == "1"
 
 
 def test_app_aoi_series_defaults_to_anomalies_and_switches_to_raw(project):
     app = run_app()
-    app.selectbox(key="ts_X_product").select(Path("data/derived/s2_l2a_monthly")).run()
-    app.selectbox(key="ts_Y_product").select(Path("data/derived/s2_l2a_monthly")).run()
-    app.selectbox(key="ts_Y_variable").select("NDVI").run()
+    app.selectbox(key="ts_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="ts_variable").select("NDVI").run()
     assert app.radio(key="ts_mode").value == "Anomaly"
     app.radio(key="ts_mode").set_value("Raw").run()
     assert not app.exception
     assert app.radio(key="ts_mode").value == "Raw"
+
+
+def test_app_computes_phenology_for_a_full_year(project):
+    times = pd.date_range("2024-01-01", "2024-12-01", freq="MS")
+    doy = times.dayofyear.values
+    curve = 0.3 + 0.5 * np.exp(-((doy - 180) / 45.0) ** 2)
+    values = np.broadcast_to(curve[:, None, None], (times.size, Y.size, X.size))
+    growing = project / "data" / "derived" / "growing"
+    growing.mkdir()
+    write_monthly(growing / "NDVI.nc", "NDVI", values, times=times.values)
+
+    app = run_app()
+    app.selectbox(key="ts_product").select(Path("data/derived/growing")).run()
+    app.selectbox(key="ts_variable").select("NDVI").run()
+    app.button(key="ts_phenology").click().run()
+    assert not app.exception, [e.value for e in app.exception]
+
+    tables = [frame.value for frame in app.dataframe if "SOS" in frame.value.columns]
+    assert tables
+    row = tables[0].iloc[0]
+    assert row["Year"] == 2024 and row["Periods"] == 12
+    assert row["SOS"] < row["POS"] < row["EOS"]
+    assert row["LOS (days)"] > 0
+
+    chart = next(c for c in app.get("plotly_chart") if c.key == "ts_phenology_plot")
+    names = {trace.get("name") for trace in json.loads(chart.proto.spec)["data"]}
+    assert {"SOS", "POS", "EOS"} <= names
 
 
 def test_app_panel_warns_when_variable_has_no_values_on_date(project):
@@ -745,10 +770,10 @@ def test_app_unticked_variable_leaves_every_selector(project):
     assert not app.exception
     app.selectbox(key="product_0").select(Path("data/derived/s2_l2a_monthly")).run()
     app.selectbox(key="stat_X_product").select(Path("data/derived/s2_l2a_monthly")).run()
-    app.selectbox(key="ts_X_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="ts_product").select(Path("data/derived/s2_l2a_monthly")).run()
     assert "NDVI" not in app.selectbox(key="variable_0").options
     assert "NDVI" not in app.selectbox(key="stat_X_variable").options
-    assert "NDVI" not in app.selectbox(key="ts_X_variable").options
+    assert "NDVI" not in app.selectbox(key="ts_variable").options
 
 
 def test_app_unticked_product_leaves_every_selector(project):
@@ -757,7 +782,7 @@ def test_app_unticked_product_leaves_every_selector(project):
     assert not app.exception
     names = [Path(option).name for option in app.selectbox(key="product_0").options]
     assert names == ["s2_l2a_monthly"]
-    for key in ("stat_X_product", "stat_Y_product", "ts_X_product", "scl_product"):
+    for key in ("stat_X_product", "stat_Y_product", "ts_product", "scl_product"):
         assert all(Path(option).name != "dem" for option in app.selectbox(key=key).options)
 
 

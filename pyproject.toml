@@ -30,6 +30,11 @@ gee = [
 hydrology = [
     "pyflwdir>=0.5.12",
 ]
+phenology = [
+    "scipy>=1.11",
+    "statsmodels>=0.14",
+    "pandas>=2",
+]
 serve = [
     "plotly>=5.20",
     "scikit-learn>=1.4",
@@ -52,6 +57,8 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 100
 target-version = "py310"
+# Vendored PhenoloPy code keeps its upstream shape; do not lint or reformat it.
+extend-exclude = ["src/soberana_toolkit/analysis/_phenolopy.py"]
 
 # Pylance reads this block too; it needs the interpreter when the venv name is not
 # one of the auto-detected ones (.venv, venv, env).
