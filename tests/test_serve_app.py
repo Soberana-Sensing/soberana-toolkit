@@ -114,6 +114,7 @@ def test_app_one_plot_switches_to_temporal_product(project):
         "NDVI by SCL class · s2_l2a_monthly",
         "Pixel pairs · 2024-01-01",
         "Time series analysis · AOI",
+        "Risk map · weighted layers",
         "Variables",
     ]
     assert not app.warning
@@ -630,6 +631,58 @@ def test_app_computes_phenology_for_a_full_year(project):
     chart = next(c for c in app.get("plotly_chart") if c.key == "ts_phenology_plot")
     names = {trace.get("name") for trace in json.loads(chart.proto.spec)["data"]}
     assert {"SOS", "POS", "EOS"} <= names
+
+
+def test_app_builds_a_weighted_risk_map(project):
+    app = run_app()
+    app.selectbox(key="risk_0_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="risk_0_variable").select("NDVI").run()
+    app.selectbox(key="risk_1_product").select(Path("data/derived/dem")).run()
+    app.selectbox(key="risk_1_variable").select("elevation").run()
+    app.button(key="risk_build").click().run()
+    assert not app.exception, [e.value for e in app.exception]
+
+    labels = [metric.label for metric in app.metric]
+    assert "Valid pixels" in labels
+    assert "Coverage" in labels
+
+    keys = {chart.key for chart in app.get("plotly_chart")}
+    assert {"risk_map", "risk_histogram"} <= keys
+
+    code = "\n".join(block.value for block in app.get("code"))
+    assert "weighted_sum" in code
+    assert "max(NDVI)" in code
+    assert "elevation" in code
+
+
+def test_app_risk_map_marks_a_static_variable_as_static(project):
+    app = run_app()
+    app.selectbox(key="risk_1_product").select(Path("data/derived/dem")).run()
+    app.selectbox(key="risk_1_variable").select("elevation").run()
+    assert not app.exception
+    assert "Static raster: no date reduction." in [c.value for c in app.caption]
+
+
+def test_app_risk_map_can_mask_to_a_class(project):
+    landcover = project / "data" / "derived" / "landcover"
+    landcover.mkdir()
+    codes = np.array([[1.0, 2.0, np.nan, 3.0]] * Y.size)
+    xr.DataArray(
+        codes, dims=("y", "x"), coords={"y": Y, "x": X}, name="occsol",
+        attrs={"legend": "1=Savane (savanna);2=Forêt (forest);3=Mangrove (mangrove)"},
+    ).to_dataset().rio.write_crs("EPSG:32628").to_netcdf(landcover / "occsol.nc")
+
+    app = run_app()
+    app.selectbox(key="classification").select("landcover").run()
+    app.checkbox(key="risk_mask_on").set_value(True).run()
+    app.selectbox(key="risk_mask_class").select("Forêt (forest)").run()
+    app.button(key="risk_build").click().run()
+    assert not app.exception, [e.value for e in app.exception]
+    labels = [metric.label for metric in app.metric]
+    valid = app.metric[labels.index("Valid pixels")]
+    assert valid.value == "3"
+    code = "\n".join(block.value for block in app.get("code"))
+    assert "masked to Forêt (forest)" in code
 
 
 def test_app_panel_warns_when_variable_has_no_values_on_date(project):

@@ -11,6 +11,7 @@ import plotly.graph_objects as go
 import rioxarray  # noqa: F401
 import streamlit as st
 import xarray as xr
+import yaml
 
 from soberana_toolkit.serve.catalog import (
     NETCDF_LOCK,
@@ -25,6 +26,15 @@ from soberana_toolkit.serve.catalog import (
     parse_legend,
     spatial_coordinates,
     spatial_variables,
+)
+from soberana_toolkit.serve.risk import (
+    REDUCERS,
+    SCALINGS,
+    align_to,
+    invert_values,
+    reduce_time,
+    scale_values,
+    weighted_sum,
 )
 from soberana_toolkit.serve.statistics import (
     ALL_PIXELS,
@@ -176,6 +186,21 @@ def _cached_all_pixel_series(
         return all_pixel_series(dataset[variable])
 
 
+@st.cache_data(show_spinner="Reducing risk layers...")
+def _cached_risk_values(
+    path: str,
+    variable: str,
+    signature: tuple[int, int],
+    start: str,
+    end: str,
+    reducer: str,
+) -> xr.DataArray:
+    with open_netcdf(path) as dataset:
+        return reduce_time(
+            dataset[variable], start=start, end=end, reducer=reducer
+        ).load()
+
+
 @st.cache_data(show_spinner=False)
 def _has_finite_values(path: str, variable: str, signature: tuple[int, int]) -> bool:
     with open_netcdf(path) as dataset:
@@ -221,6 +246,15 @@ def _timeseries_variables(
         name
         for name in _usable_variables(files, allowed)
         if name not in SCL_CLASS_STYLES and name in _temporal_variables(files)
+    ]
+
+
+def _risk_variables(
+    files: dict[str, Path], allowed: tuple[str, ...] | None = None
+) -> list[str]:
+    """Usable variables for a risk layer, static or temporal; SCL fractions are excluded."""
+    return [
+        name for name in _usable_variables(files, allowed) if name not in SCL_CLASS_STYLES
     ]
 
 
@@ -932,6 +966,182 @@ def _variable_changed(group: str, groups: dict[str, tuple[str, ...]]) -> None:
         for variable in groups[group]
     )
     _sync_select_all(groups)
+
+
+def _risk_layer_controls(
+    index: int, datasets: list[Path], selection: dict[Path, tuple[str, ...]]
+) -> dict | None:
+    with st.container(border=True):
+        product = st.selectbox(
+            f"Layer {index + 1} product",
+            datasets,
+            format_func=lambda path: path.name,
+            key=f"risk_{index}_product",
+        )
+        files = discover_dataset_variables(product)
+        names = _risk_variables(files, selection.get(product))
+        if not names:
+            st.warning(f"No usable variables in {product.name}.")
+            return None
+        variable_key = f"risk_{index}_variable"
+        current = st.session_state.get(variable_key)
+        if current not in names:
+            current = names[0]
+        variable = st.selectbox(
+            f"Layer {index + 1} variable",
+            names,
+            index=names.index(current),
+            key=variable_key,
+            help=_variable_help(product, current, files[current]),
+        )
+        path = files[variable]
+        stat = path.stat()
+        signature = (stat.st_mtime_ns, stat.st_size)
+        temporal = _is_temporal(str(path), variable, signature)
+        if temporal:
+            reducer = st.selectbox(
+                "Over the window",
+                list(REDUCERS),
+                format_func=lambda key: REDUCERS[key],
+                key=f"risk_{index}_reducer",
+            )
+        else:
+            reducer = "static"
+            st.caption("Static raster: no date reduction.")
+        invert = st.checkbox(
+            "Lower values mean higher risk", key=f"risk_{index}_invert"
+        )
+        scaling = st.selectbox(
+            "Scale",
+            list(SCALINGS),
+            format_func=lambda key: SCALINGS[key],
+            key=f"risk_{index}_scaling",
+        )
+        weight = st.number_input(
+            "Weight",
+            min_value=0.0,
+            max_value=10.0,
+            value=0.5,
+            step=0.1,
+            key=f"risk_{index}_weight",
+        )
+    return {
+        "product": product,
+        "path": path,
+        "variable": variable,
+        "signature": signature,
+        "reducer": reducer,
+        "invert": bool(invert),
+        "scaling": scaling,
+        "weight": float(weight),
+    }
+
+
+def _risk_formula(specs: list[dict], mask_label: str | None) -> str:
+    terms = []
+    for spec in specs:
+        source = (
+            spec["variable"]
+            if spec["reducer"] == "static"
+            else f"{spec['reducer']}({spec['variable']})"
+        )
+        if spec["invert"]:
+            source = f"-{source}"
+        if spec["scaling"] != "none":
+            source = f"minmax({source})"
+        terms.append(f"{spec['weight']:.2f} * {source}")
+    total = sum(spec["weight"] for spec in specs)
+    formula = " + ".join(terms)
+    if total != 1:
+        formula = f"({formula}) / {total:g}"
+    if mask_label:
+        formula = f"{formula}   [masked to {mask_label}]"
+    return formula
+
+
+def _risk_recipe(
+    specs: list[dict], start: object, end: object, mask_label: str | None
+) -> str:
+    recipe = {
+        "window": {"start": str(start), "end": str(end)},
+        "combine": "weighted_sum",
+        "weights_normalized": True,
+        "layers": [
+            {
+                "product": str(spec["product"]),
+                "variable": spec["variable"],
+                "reducer": spec["reducer"],
+                "invert": spec["invert"],
+                "scaling": spec["scaling"],
+                "weight": spec["weight"],
+            }
+            for spec in specs
+        ],
+    }
+    if mask_label:
+        recipe["class_mask"] = mask_label
+    return yaml.safe_dump(recipe, sort_keys=False)
+
+
+def _render_risk_map(
+    result: xr.DataArray,
+    specs: list[dict],
+    start: object,
+    end: object,
+    mask_label: str | None,
+) -> None:
+    values = np.asarray(result.values, dtype=float)
+    finite = np.isfinite(values)
+    columns = st.columns(3)
+    columns[0].metric(
+        "Valid pixels", f"{int(finite.sum()):,}", help="Pixels with a risk value."
+    )
+    columns[1].metric(
+        "Mean risk",
+        "n/a" if not finite.any() else f"{values[finite].mean():.2f}",
+    )
+    columns[2].metric(
+        "Coverage",
+        f"{100 * finite.mean():.1f}%",
+        help="Share of the reference grid with a risk value.",
+    )
+    map_column, histogram_column = st.columns([2, 1])
+    with map_column:
+        st.plotly_chart(
+            _heatmap(
+                result,
+                f"Risk map · {start} to {end}",
+                "Risk",
+                stretch=False,
+                colorscale="RdYlGn_r",
+            ),
+            width="stretch",
+            key="risk_map",
+        )
+    with histogram_column:
+        st.plotly_chart(
+            _histogram(result, "Risk distribution", "Risk index"),
+            width="stretch",
+            key="risk_histogram",
+        )
+    recipe = _risk_recipe(specs, start, end, mask_label)
+    st.markdown("**Formula**")
+    st.code(_risk_formula(specs, mask_label), language="text")
+    st.download_button(
+        "Download recipe YAML",
+        recipe,
+        file_name="risk_map.yaml",
+        mime="text/yaml",
+        key="risk_recipe_download",
+    )
+    with st.expander("Recipe YAML", expanded=False):
+        st.code(recipe, language="yaml")
+    st.caption(
+        "Layers are reduced over the window, inverted before scaling when low values mean "
+        "higher risk, stretched to [0, 1], then averaged with normalized weights. The result "
+        "is a heuristic index, not a calibrated prediction. Every layer must have a finite "
+        "value at a pixel for that pixel to receive a risk value."
+    )
 
 
 st.set_page_config(page_title="Soberana Toolkit", page_icon=str(ICON), layout="wide")
@@ -1745,3 +1955,117 @@ else:
                     "Switching Raw/Anomaly or SCL class recomputes the ranking. "
                     "Only temporal variables are scanned - static products are excluded."
                 )
+
+st.divider()
+st.subheader("Risk map · weighted layers")
+with st.expander("Build a risk map", expanded=False):
+    st.caption(
+        "Pick a date window and two layers. Each layer is reduced over the window, scaled "
+        "to [0, 1], optionally inverted, then combined with weights. Static rasters such as "
+        "HAND skip the window. The result is a heuristic index, not a calibrated prediction."
+    )
+    if len(date_options) == 1:
+        risk_start = risk_end = date_options[0]
+        st.caption(f"Window: {risk_start}")
+    else:
+        window_columns = st.columns(2)
+        risk_start = window_columns[0].selectbox(
+            "Window start", date_options, index=0, format_func=str, key="risk_start"
+        )
+        risk_end = window_columns[1].selectbox(
+            "Window end",
+            date_options,
+            index=len(date_options) - 1,
+            format_func=str,
+            key="risk_end",
+        )
+
+    risk_specs = [
+        spec
+        for spec in (
+            _risk_layer_controls(0, selected_datasets, selection),
+            _risk_layer_controls(1, selected_datasets, selection),
+        )
+        if spec is not None
+    ]
+
+    mask_on = False
+    mask_label = None
+    mask_class = None
+    if classification is not None:
+        mask_on = st.checkbox("Mask to one class", key="risk_mask_on")
+        if mask_on:
+            class_keys = [key for key, _, _ in classification.styles]
+            mask_class = st.selectbox(
+                "Class",
+                class_keys,
+                format_func=lambda key: class_labels[key],
+                key="risk_mask_class",
+            )
+            mask_label = class_labels[mask_class]
+
+    total_weight = sum(spec["weight"] for spec in risk_specs)
+    if risk_start > risk_end:
+        st.warning("The window start is after its end.")
+    if total_weight <= 0:
+        st.warning("Give at least one layer a positive weight.")
+    ready = (
+        len(risk_specs) == 2 and total_weight > 0 and risk_start <= risk_end
+    )
+    build = st.button(
+        "Build risk map", type="primary", key="risk_build", disabled=not ready
+    )
+
+    if build:
+        try:
+            layers = []
+            for spec in risk_specs:
+                values = _cached_risk_values(
+                    str(spec["path"]),
+                    spec["variable"],
+                    spec["signature"],
+                    str(risk_start),
+                    str(risk_end),
+                    spec["reducer"],
+                )
+                if spec["invert"]:
+                    values = invert_values(values)
+                layers.append(scale_values(values, spec["scaling"]))
+            reference = layers[0]
+            aligned = [
+                reference,
+                *(align_to(reference, layer) for layer in layers[1:]),
+            ]
+            result = weighted_sum(
+                aligned, [spec["weight"] for spec in risk_specs]
+            )
+            if mask_on and mask_class is not None:
+                mask = _class_mask(classification, mask_class, chosen)
+                mask = align_to(reference, mask.astype(float), method="nearest")
+                result = result.where(mask > 0)
+            result.name = "risk"
+            result.attrs = {}
+            st.session_state["risk_map_state"] = {
+                "result": result,
+                "specs": risk_specs,
+                "start": risk_start,
+                "end": risk_end,
+                "mask": mask_label,
+            }
+        except ValueError as error:
+            st.warning(str(error))
+
+    state = st.session_state.get("risk_map_state")
+    if state:
+        _render_risk_map(
+            state["result"],
+            state["specs"],
+            state["start"],
+            state["end"],
+            state["mask"],
+        )
+    else:
+        st.caption(
+            "Choose two layers and press **Build risk map**. The output grid is layer 1's grid; "
+            "layer 2 is resampled onto it when the grids differ."
+        )
