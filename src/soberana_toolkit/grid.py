@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 import yaml
-from pyproj import Transformer
+from pyproj import CRS, Transformer
 
 ALIGN = {"upper-left", "upper-right", "lower-left", "lower-right"}
 POLICIES = {"native_or_grid"}
@@ -63,6 +63,75 @@ class Grid:
 
     def sha256(self) -> str:
         return hashlib.sha256(self.path.read_bytes()).hexdigest()
+
+
+@dataclass(frozen=True)
+class RasterLattice:
+    """Coordinates and CRS of an existing 2D raster grid."""
+
+    x_name: str
+    y_name: str
+    x: np.ndarray
+    y: np.ndarray
+    crs: CRS
+
+
+def _raster_axes(data):
+    x_name = next(
+        (
+            name for name in ("x", "lon", "longitude")
+            if name in data.dims and name in data.coords and data[name].ndim == 1
+        ),
+        None,
+    )
+    y_name = next(
+        (
+            name for name in ("y", "lat", "latitude")
+            if name in data.dims and name in data.coords and data[name].ndim == 1
+        ),
+        None,
+    )
+    if x_name is None or y_name is None or set(data.dims) != {x_name, y_name}:
+        return None
+    return x_name, y_name
+
+
+def load_raster_lattice(path: str | Path, variable: str | None = None) -> RasterLattice:
+    """Read an existing NetCDF raster's exact spatial axes for aligned output."""
+    import rioxarray  # noqa: F401
+    import xarray as xr
+
+    path = Path(path)
+    with xr.open_dataset(path, decode_coords="all") as dataset:
+        candidates = [
+            name for name, data in dataset.data_vars.items()
+            if data.ndim == 2 and _raster_axes(data) is not None
+        ]
+        if variable is None:
+            if len(candidates) != 1:
+                raise ValueError(f"{path}: specify variable; found spatial variables {candidates}")
+            variable = candidates[0]
+        if variable not in candidates:
+            raise ValueError(f"{path}: {variable!r} is not a 2D spatial variable")
+        data = dataset[variable]
+        x_name, y_name = _raster_axes(data)
+        crs = data.rio.crs
+        if crs is None:
+            raise ValueError(f"{path}: {variable!r} has no CRS")
+        x, y = (
+            np.asarray(data[name].values, dtype=float).copy()
+            for name in (x_name, y_name)
+        )
+
+    for name, values in ((x_name, x), (y_name, y)):
+        steps = np.diff(values)
+        if not steps.size or not np.isfinite(steps).all():
+            raise ValueError(f"{path}: {name} needs at least two finite coordinates")
+        if not (np.all(steps > 0) or np.all(steps < 0)):
+            raise ValueError(f"{path}: {name} coordinates are not monotonic")
+        if not np.allclose(np.abs(steps), abs(float(steps[0])), rtol=0, atol=1e-8):
+            raise ValueError(f"{path}: {name} coordinates are not regularly spaced")
+    return RasterLattice(x_name, y_name, x, y, CRS.from_user_input(crs))
 
 
 def load_grid(name: str | Path, directory: str | Path | None = None) -> Grid:

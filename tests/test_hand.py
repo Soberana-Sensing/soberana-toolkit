@@ -65,26 +65,39 @@ def test_build_hand_netcdf_writes_browser_readable_product(tmp_path, sloping_dem
         build_hand_netcdf(source, "dem", target, 2.0)
 
 
-def test_build_hand_netcdf_routes_on_buffer_then_clips_to_aoi(tmp_path, sloping_dem):
+def test_build_hand_netcdf_routes_on_buffer_then_preserves_reference_grid(
+    tmp_path, sloping_dem
+):
     source = tmp_path / "dem_buffer.nc"
+    reference = tmp_path / "dem_aoi.nc"
     target = tmp_path / "HAND.nc"
     aoi = tmp_path / "aoi.geojson"
     sloping_dem.to_dataset().to_netcdf(source)
+    sloping_dem.isel(y=[0, 1], x=[1, 2]).to_dataset().to_netcdf(reference)
     to_lonlat = Transformer.from_crs(32628, 4326, always_xy=True)
     ring = [
         to_lonlat.transform(x, y)
-        for x, y in ((999, 499), (3001, 499), (3001, 2501), (999, 2501), (999, 499))
+        for x, y in ((999, 999), (3001, 999), (3001, 3001), (999, 3001), (999, 999))
     ]
     aoi.write_text(json.dumps({
         "type": "Polygon",
         "coordinates": [ring],
     }))
 
-    build_hand_netcdf(source, "dem", target, 2.0, clip_aoi=aoi)
+    build_hand_netcdf(
+        source, "dem", target, 2.0, clip_aoi=aoi,
+        reference_grid=reference, reference_variable="dem",
+    )
 
     with xr.open_dataset(target, decode_coords="all") as result:
         assert result.sizes["x"] == 2
-        assert result.sizes["y"] == 3
+        assert result.sizes["y"] == 2
+        np.testing.assert_array_equal(result.x.values, [1500.0, 2500.0])
+        np.testing.assert_array_equal(result.y.values, [1500.0, 2500.0])
         assert result.attrs["clip_aoi"] == str(aoi)
+        assert result.attrs["reference_grid"] == str(reference)
 
-    build_hand_netcdf(source, "dem", target, 2.0, clip_aoi=aoi, overwrite=True)
+    build_hand_netcdf(
+        source, "dem", target, 2.0, clip_aoi=aoi,
+        reference_grid=reference, reference_variable="dem", overwrite=True,
+    )

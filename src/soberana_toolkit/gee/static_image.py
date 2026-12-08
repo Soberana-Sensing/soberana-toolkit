@@ -10,9 +10,10 @@ import numpy as np
 import rioxarray  # noqa: F401
 import xarray as xr
 import yaml
+from pyproj import CRS
 
 from soberana_toolkit.gee.dynamic_world import lattice, pixel_centres
-from soberana_toolkit.grid import geojson_bbox, load_grid, snap_extent
+from soberana_toolkit.grid import geojson_bbox, load_grid, load_raster_lattice, snap_extent
 from soberana_toolkit.openeo.s2_l2a_processing import get_aoi
 
 RESAMPLING = {"near", "bilinear", "bicubic"}
@@ -78,6 +79,8 @@ def load_config(path: Path) -> dict:
         "description": str(source.get("description", "")),
         "masked_values": [float(value) for value in masked_values],
         "resampling": resampling,
+        "reference_grid": (data.get("processing") or {}).get("reference_grid"),
+        "reference_variable": (data.get("processing") or {}).get("reference_variable"),
         "variable": variable,
         "valid_mask": valid_mask,
         "output_dir": str(output["dir"]),
@@ -176,6 +179,29 @@ def assemble(
     ).rio.write_crs(crs, grid_mapping_name="crs")
 
 
+def _reference_grid(path: str, variable: str | None, grid, native_resolution: float):
+    reference = load_raster_lattice(path, variable)
+    if not CRS.from_user_input(reference.crs).equals(CRS.from_user_input(grid.crs)):
+        raise ValueError(f"{path}: CRS does not match grid {grid.name}")
+    x, y = np.sort(reference.x), np.sort(reference.y)
+    expected = grid.expected_pixel_size(native_resolution)
+    if not np.allclose(
+        np.abs(np.diff(x)), expected, rtol=0, atol=1e-6
+    ) or not np.allclose(
+        np.abs(np.diff(y)), expected, rtol=0, atol=1e-6
+    ):
+        raise ValueError(f"{path}: pixel size does not match grid {grid.name}")
+    scale = expected
+    info = {
+        "width": int(x.size),
+        "height": int(y.size),
+        "translate_x": float(x[0] - scale / 2),
+        "translate_y": float(y[-1] + scale / 2),
+        "scale": scale,
+    }
+    return info, x, y
+
+
 def _write_metadata(cfg: dict, grid, aoi_path: str | None, output: Path) -> Path:
     metadata = {
         "name": cfg["name"],
@@ -193,6 +219,7 @@ def _write_metadata(cfg: dict, grid, aoi_path: str | None, output: Path) -> Path
         "aoi_geojson": aoi_path,
         "masked_values": cfg["masked_values"],
         "resampling": cfg["resampling"],
+        "reference_grid": cfg["reference_grid"],
         "variables": [cfg["variable"], cfg["valid_mask"]],
         "output": str(output),
         "generated_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -205,9 +232,15 @@ def _write_metadata(cfg: dict, grid, aoi_path: str | None, output: Path) -> Path
 def build(cfg: dict, ee, grid_dir: Path = Path("config/grids")) -> Path:
     grid = load_grid(cfg["grid"], directory=grid_dir)
     geojson = get_aoi(cfg["aoi"])
-    extent = snap_extent(geojson_bbox(geojson), grid)
-    grid_info = lattice(extent, grid.resolution)
-    x, y = pixel_centres(grid_info, extent, grid.resolution)
+    if cfg["reference_grid"]:
+        grid_info, x, y = _reference_grid(
+            cfg["reference_grid"], cfg["reference_variable"], grid,
+            cfg["native_resolution"],
+        )
+    else:
+        extent = snap_extent(geojson_bbox(geojson), grid)
+        grid_info = lattice(extent, grid.resolution)
+        x, y = pixel_centres(grid_info, extent, grid.resolution)
     image = image_for_grid(ee, cfg, grid, grid_info)
     elevation, valid = fetch_image(ee, image, grid_info, grid.crs_label, cfg)
     result = assemble(cfg, elevation, valid, x, y, grid.crs_label)
