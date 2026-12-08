@@ -11,9 +11,11 @@ salinity estimate needs field samples and a fitted model, which this section doe
 
 ## Pipeline
 
-Each layer goes through the same steps:
+Each layer goes through these steps:
 
-1. **Reduce over the window** - one map per layer (skipped for static rasters).
+1. **Aggregate over time** - by default, reducers use the complete available series. The
+   date window is shown only when a layer uses the integral reducer. Static rasters skip this
+   step.
 2. **Invert** - optional negation, for layers where low values mean high risk.
 3. **Scale** - min-max stretch to [0, 1], or leave the values as they are.
 4. **Weight and average** - weights are normalized to sum to one.
@@ -29,15 +31,29 @@ the rule also works for unscaled values.
 
 | Reducer | Meaning |
 | --- | --- |
-| `max` | Maximum over the selected window |
-| `median` | Median over the selected window |
-| `mean` | Mean over the selected window |
-| `min` | Minimum over the selected window |
-| `max_annual_mean` | Mean per calendar year, then maximum across years |
+| `max` | Maximum over the full available series |
+| `median` | Median over the full available series |
+| `mean` | Mean over the full available series |
+| `min` | Minimum over the full available series |
+| `max_annual_mean` | Mean per calendar year, then maximum across all years |
+| `max_rolling_2year_integral` | Trapezoidal AUC for each rolling two-calendar-year window, then maximum AUC |
+| `integral` | Trapezoidal area under the curve over a selected date window, in index-days |
+
+`max_rolling_2year_integral` advances the window by one calendar year: for example,
+2016-01-01 to 2018-01-01, then 2017-01-01 to 2019-01-01. It computes a trapezoidal integral
+inside every fully covered window and returns the largest integral at each pixel. This is a
+maximum accumulated signal, not a maximum mean or a maximum single observation. Windows need
+observations covering both Jan 1 boundaries; gaps whose adjacent observations are finite are
+integrated using their actual elapsed days.
+
+`integral` uses actual elapsed days between observations. An interval is included only when
+both endpoint values are finite; gaps are not bridged. At least two observations must fall inside
+the selected inclusive date window. Its units are source-value × days (for a unitless index,
+index-days), so results depend on the duration of the chosen window.
 
 `max_annual_mean` follows the multi-year CRSI method of Scudiero et al. (2015): annual means
-first, then the maximum across years. Using `max` on raw monthly values is not the same thing
-and mixes within-year and between-year variation.
+first, then the maximum across years. It uses the full available time series. The date window
+does not truncate this or the other non-integral reducers.
 
 CRSI is negatively related to soil salinity (Scudiero et al. 2015, r about -0.75), so a salinity
 risk layer should invert it: higher CRSI means healthier canopy and lower risk.
@@ -45,15 +61,15 @@ risk layer should invert it: higher CRSI means healthier canopy and lower risk.
 ## Browser use
 
 1. Open **Risk map · weighted layers** and expand **Build a risk map**.
-2. Pick the window start and end. The browser's timeline provides the options; static layers
-   ignore the window. For example, a CRSI window of 2019-01-01 to 2020-12-01 reproduces a
-   two-year maximum-of-annual-means layer.
-3. For each of the two layers choose:
+2. For each of the two layers choose:
    - product and variable
-   - reducer (temporal variables only)
+   - aggregation (temporal variables only)
    - whether lower values mean higher risk
    - scaling
    - weight
+3. If any layer uses `integral`, choose the AUC window start and end. Other reducers always use
+   the full available time series. For example, use `max_rolling_2year_integral` for the
+   maximum AUC across rolling two-calendar-year windows.
 4. Optionally restrict the result to one class. Choose a class source and class; pixels outside
    that class become blank. Available sources follow the class variables selected in the
    sidebar, so a selected `geosenegal_occsol` map can provide its land-cover classes. Binary
@@ -65,12 +81,14 @@ risk layer should invert it: higher CRSI means healthier canopy and lower risk.
 The formula is shown in pipeline order, for example:
 
 ```
-0.60 * minmax(-max_annual_mean(CRSI)) + 0.40 * minmax(-HAND)
+0.60 * minmax(-max_rolling_2year_integral(CRSI; full series)) + 0.40 * minmax(-HAND)
 ```
 
 ## Recipe
 
-The recipe records the exact window, layer sources, reducers, inversion, scaling and weights:
+For the example below, CRSI is monthly from 2016-01-01 to 2025-12-01; HAND has no acquisition
+date published. The recipe records layer sources, aggregation, inversion, scaling and weights.
+It includes a window only when at least one layer uses an integral:
 
 ```yaml
 window:
@@ -81,7 +99,7 @@ weights_normalized: true
 layers:
   - product: data/derived/s2_l2a_monthly
     variable: CRSI
-    reducer: max_annual_mean
+    reducer: integral
     invert: true
     scaling: minmax
     weight: 0.6
@@ -91,7 +109,6 @@ layers:
     invert: true
     scaling: minmax
     weight: 0.4
-class_mask: Forêt (forest)
 ```
 
 The recipe is descriptive, not yet executable from the command line. Saving the output raster

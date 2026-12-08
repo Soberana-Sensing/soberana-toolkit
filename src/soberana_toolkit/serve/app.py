@@ -196,14 +196,12 @@ def _cached_risk_values(
     path: str,
     variable: str,
     signature: tuple[int, int],
-    start: str,
-    end: str,
+    start: str | None,
+    end: str | None,
     reducer: str,
 ) -> xr.DataArray:
     with open_netcdf(path) as dataset:
-        return reduce_time(
-            dataset[variable], start=start, end=end, reducer=reducer
-        ).load()
+        return reduce_time(dataset[variable], start=start, end=end, reducer=reducer).load()
 
 
 @st.cache_data(show_spinner=False)
@@ -1005,7 +1003,7 @@ def _risk_layer_controls(
         temporal = _is_temporal(str(path), variable, signature)
         if temporal:
             reducer = st.selectbox(
-                "Over the window",
+                "Time aggregation",
                 list(REDUCERS),
                 format_func=lambda key: REDUCERS[key],
                 key=f"risk_{index}_reducer",
@@ -1042,14 +1040,20 @@ def _risk_layer_controls(
     }
 
 
-def _risk_formula(specs: list[dict], mask_label: str | None) -> str:
+def _risk_formula(
+    specs: list[dict],
+    mask_label: str | None,
+    start: object | None,
+    end: object | None,
+) -> str:
     terms = []
     for spec in specs:
-        source = (
-            spec["variable"]
-            if spec["reducer"] == "static"
-            else f"{spec['reducer']}({spec['variable']})"
-        )
+        if spec["reducer"] == "static":
+            source = spec["variable"]
+        elif spec["reducer"] == "integral":
+            source = f"AUC({spec['variable']}; {start} to {end})"
+        else:
+            source = f"{spec['reducer']}({spec['variable']}; full series)"
         if spec["invert"]:
             source = f"-{source}"
         if spec["scaling"] != "none":
@@ -1065,10 +1069,9 @@ def _risk_formula(specs: list[dict], mask_label: str | None) -> str:
 
 
 def _risk_recipe(
-    specs: list[dict], start: object, end: object, mask_label: str | None
+    specs: list[dict], start: object | None, end: object | None, mask_label: str | None
 ) -> str:
     recipe = {
-        "window": {"start": str(start), "end": str(end)},
         "combine": "weighted_sum",
         "weights_normalized": True,
         "layers": [
@@ -1083,6 +1086,8 @@ def _risk_recipe(
             for spec in specs
         ],
     }
+    if start is not None and end is not None:
+        recipe["window"] = {"start": str(start), "end": str(end)}
     if mask_label:
         recipe["class_mask"] = mask_label
     return yaml.safe_dump(recipe, sort_keys=False)
@@ -1091,8 +1096,8 @@ def _risk_recipe(
 def _render_risk_map(
     result: xr.DataArray,
     specs: list[dict],
-    start: object,
-    end: object,
+    start: object | None,
+    end: object | None,
     mask_label: str | None,
 ) -> None:
     values = np.asarray(result.values, dtype=float)
@@ -1115,7 +1120,11 @@ def _render_risk_map(
         st.plotly_chart(
             _heatmap(
                 result,
-                f"Risk map · {start} to {end}",
+                (
+                    f"Risk map · {start} to {end}"
+                    if start is not None and end is not None
+                    else "Risk map · full time series"
+                ),
                 "Risk",
                 stretch=False,
                 colorscale="RdYlGn_r",
@@ -1131,7 +1140,7 @@ def _render_risk_map(
         )
     recipe = _risk_recipe(specs, start, end, mask_label)
     st.markdown("**Formula**")
-    st.code(_risk_formula(specs, mask_label), language="text")
+    st.code(_risk_formula(specs, mask_label, start, end), language="text")
     st.download_button(
         "Download recipe YAML",
         recipe,
@@ -1142,10 +1151,11 @@ def _render_risk_map(
     with st.expander("Recipe YAML", expanded=False):
         st.code(recipe, language="yaml")
     st.caption(
-        "Layers are reduced over the window, inverted before scaling when low values mean "
-        "higher risk, stretched to [0, 1], then averaged with normalized weights. The result "
-        "is a heuristic index, not a calibrated prediction. Every layer must have a finite "
-        "value at a pixel for that pixel to receive a risk value."
+        "Non-integral reducers use the full available time series. AUC uses the selected date "
+        "window and trapezoidal integration in value-days. Layers are inverted before scaling, "
+        "then averaged with normalized weights. The result is a heuristic index, not a calibrated "
+        "prediction. Every layer must have a finite value at a pixel for that pixel to receive "
+        "a risk value."
     )
 
 
@@ -1965,26 +1975,10 @@ st.divider()
 st.subheader("Risk map · weighted layers")
 with st.expander("Build a risk map", expanded=False):
     st.caption(
-        "Pick a date window and two layers. Each layer is reduced over the window, scaled "
-        "to [0, 1], optionally inverted, then combined with weights. Static rasters such as "
-        "HAND skip the window. The result is a heuristic index, not a calibrated prediction."
+        "Pick two layers. Aggregations use each variable's full time series except AUC, which "
+        "uses the optional date window. Layers are optionally inverted, scaled to [0, 1], then "
+        "combined with weights. Static rasters such as HAND need no aggregation."
     )
-    if len(date_options) == 1:
-        risk_start = risk_end = date_options[0]
-        st.caption(f"Window: {risk_start}")
-    else:
-        window_columns = st.columns(2)
-        risk_start = window_columns[0].selectbox(
-            "Window start", date_options, index=0, format_func=str, key="risk_start"
-        )
-        risk_end = window_columns[1].selectbox(
-            "Window end",
-            date_options,
-            index=len(date_options) - 1,
-            format_func=str,
-            key="risk_end",
-        )
-
     risk_specs = [
         spec
         for spec in (
@@ -1993,6 +1987,30 @@ with st.expander("Build a risk map", expanded=False):
         )
         if spec is not None
     ]
+
+    needs_window = any(spec["reducer"] == "integral" for spec in risk_specs)
+    if needs_window:
+        if len(date_options) == 1:
+            risk_start = risk_end = date_options[0]
+            st.caption(f"AUC window: {risk_start}")
+        else:
+            window_columns = st.columns(2)
+            risk_start = window_columns[0].selectbox(
+                "AUC window start", date_options, index=0, format_func=str, key="risk_start"
+            )
+            risk_end = window_columns[1].selectbox(
+                "AUC window end",
+                date_options,
+                index=len(date_options) - 1,
+                format_func=str,
+                key="risk_end",
+            )
+    else:
+        risk_start = risk_end = None
+        st.caption(
+            "The selected reducers use the complete available time series. Choose Integral "
+            "(AUC) on a temporal layer to set a date window."
+        )
 
     mask_on = False
     mask_label = None
@@ -2038,12 +2056,14 @@ with st.expander("Build a risk map", expanded=False):
             mask_label = source_labels_by_key[mask_class]
 
     total_weight = sum(spec["weight"] for spec in risk_specs)
-    if risk_start > risk_end:
+    if needs_window and risk_start > risk_end:
         st.warning("The window start is after its end.")
     if total_weight <= 0:
         st.warning("Give at least one layer a positive weight.")
     ready = (
-        len(risk_specs) == 2 and total_weight > 0 and risk_start <= risk_end
+        len(risk_specs) == 2
+        and total_weight > 0
+        and (not needs_window or risk_start <= risk_end)
     )
     build = st.button(
         "Build risk map", type="primary", key="risk_build", disabled=not ready
@@ -2057,8 +2077,8 @@ with st.expander("Build a risk map", expanded=False):
                     str(spec["path"]),
                     spec["variable"],
                     spec["signature"],
-                    str(risk_start),
-                    str(risk_end),
+                    None if risk_start is None else str(risk_start),
+                    None if risk_end is None else str(risk_end),
                     spec["reducer"],
                 )
                 if spec["invert"]:

@@ -641,6 +641,7 @@ def test_app_builds_a_weighted_risk_map(project):
     app.selectbox(key="risk_1_variable").select("elevation").run()
     app.button(key="risk_build").click().run()
     assert not app.exception, [e.value for e in app.exception]
+    assert not any(select.key in {"risk_start", "risk_end"} for select in app.selectbox)
 
     labels = [metric.label for metric in app.metric]
     assert "Valid pixels" in labels
@@ -651,8 +652,27 @@ def test_app_builds_a_weighted_risk_map(project):
 
     code = "\n".join(block.value for block in app.get("code"))
     assert "weighted_sum" in code
-    assert "max(NDVI)" in code
+    assert "max(NDVI; full series)" in code
     assert "elevation" in code
+
+
+def test_app_only_shows_date_window_for_auc_layer(project):
+    app = run_app()
+    app.selectbox(key="risk_0_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="risk_0_variable").select("NDVI").run()
+    reducer = app.selectbox(key="risk_0_reducer")
+    assert "Integral (AUC; needs a date window)" in reducer.options
+    assert "Maximum rolling 2-year integral (AUC)" in reducer.options
+    assert "Maximum rolling 2-year mean" not in reducer.options
+    reducer.select("Integral (AUC; needs a date window)").run()
+    assert not app.exception, [e.value for e in app.exception]
+    assert {select.key for select in app.selectbox} >= {"risk_start", "risk_end"}
+    app.selectbox(key="risk_start").select(date(2024, 2, 1)).run()
+    app.selectbox(key="risk_end").select(date(2024, 3, 1)).run()
+    app.button(key="risk_build").click().run()
+    assert not app.exception, [e.value for e in app.exception]
+    code = "\n".join(block.value for block in app.get("code"))
+    assert "AUC(NDVI; 2024-02-01 to 2024-03-01)" in code
 
 
 def test_app_risk_map_marks_a_static_variable_as_static(project):
