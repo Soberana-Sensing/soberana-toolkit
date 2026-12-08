@@ -1,0 +1,18 @@
+# Phenometrics for Huachuan County, Heilongjiang, China: one paddy season in 2019.
+# Input is the 2019 monthly Sentinel-2 NDVI product from the consuming project.
+# The phenometrics assume one seasonal cycle per pixel, so keep source_window to one year.
+source_window: "2019-01-01 to 2019-12-31 (Sentinel-2 NDVI, monthly)"
+input:
+  path: data/derived/s2_l2a_monthly/NDVI.nc
+  variable: NDVI
+time_dim: t
+preprocess:
+  interpolate: linear     # linear, fast_fill or null
+  smooth: savgol          # savgol, gaussian or null
+  window_length: 5        # odd number of monthly steps; clamped to the series length
+  polyorder: 1
+method: first_of_slope    # seasonal_amplitude, relative_amplitude, absolute_value, ...
+peak_metric: pos          # pos (peak of season) or mos (middle of season)
+base_metric: bse          # bse (base) or vos (valley of season)
+factor: 0.5               # amplitude threshold for seasonal_amplitude / relative_amplitude
+output: data/derived/phenology/huachuan_2019.nc
