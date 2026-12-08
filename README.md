@@ -125,7 +125,9 @@ The browser can combine two raster layers into one heuristic risk index: reduce 
 a date window (max, median, mean, min, or max of annual means), optionally invert it so low
 values mean higher risk, scale it to [0, 1], then average with weights. Static rasters such as
 HAND skip the window. The recipe and formula are shown with the map, and the recipe can be
-downloaded as YAML. Class masks are available when a classification raster is present.
+downloaded as YAML. The optional class restriction uses selected class maps such as
+`geosenegal_occsol`; binary masks such as channel/not-channel are excluded. Pixels outside the
+chosen class are blank.
 
 This is an exploratory overlay, not a calibrated salinity model. See
 [`docs/risk-map.md`](docs/risk-map.md) for the pipeline, the multi-year CRSI reducer, and the

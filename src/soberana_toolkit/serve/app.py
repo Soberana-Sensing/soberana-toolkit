@@ -91,7 +91,11 @@ def _categorical_styles(legend: dict[int, str]) -> tuple[tuple[str, str, str], .
 def _classifications(
     datasets: list[Path], selection: dict[Path, tuple[str, ...]]
 ) -> list[Classification]:
-    """Class sources under ``data/derived``: SCL fractions, then categorical maps."""
+    """Class sources under ``data/derived``: SCL fractions, then categorical maps.
+
+    Binary 0/1 masks such as ``channel_mask`` or ``*_valid`` are layers, not
+    land-cover classes, so they are left out of the class sources.
+    """
     result = []
     s2 = next((path for path in datasets if path.name == S2_NAME), None)
     s2_files = discover_dataset_variables(s2) if s2 else {}
@@ -118,6 +122,7 @@ def _classifications(
             name: value
             for name, value in categorical_variables(dataset).items()
             if name in selection.get(dataset, ())
+            and set(value[1]) != {0, 1}
         }
         for name, (path, legend) in found.items():
             label = dataset.name if len(found) == 1 else f"{dataset.name} · {name}"
@@ -1992,17 +1997,45 @@ with st.expander("Build a risk map", expanded=False):
     mask_on = False
     mask_label = None
     mask_class = None
-    if classification is not None:
-        mask_on = st.checkbox("Mask to one class", key="risk_mask_on")
+    mask_source = None
+    if classifications:
+        mask_on = st.checkbox(
+            "Restrict map to one class",
+            key="risk_mask_on",
+            help="Keep risk values only for pixels in the chosen class. Other pixels become "
+            "blank. Available sources follow the class variables selected in the sidebar.",
+        )
         if mask_on:
-            class_keys = [key for key, _, _ in classification.styles]
+            source_labels = [item.label for item in classifications]
+            current_source = st.session_state.get("risk_mask_source")
+            if current_source not in source_labels:
+                # Categorical land-cover maps are more useful as masks than the SCL fractions.
+                current_source = next(
+                    (item.label for item in classifications if item.label != "SCL"),
+                    classifications[0].label,
+                )
+            source_label = st.selectbox(
+                "Class source",
+                source_labels,
+                index=source_labels.index(current_source),
+                key="risk_mask_source",
+            )
+            mask_source = next(
+                item for item in classifications if item.label == source_label
+            )
+            source_labels_by_key = mask_source.labels()
+            class_keys = list(source_labels_by_key)
+            current_class = st.session_state.get("risk_mask_class")
+            if current_class not in class_keys:
+                current_class = class_keys[0]
             mask_class = st.selectbox(
                 "Class",
                 class_keys,
-                format_func=lambda key: class_labels[key],
+                index=class_keys.index(current_class),
+                format_func=lambda key: source_labels_by_key[key],
                 key="risk_mask_class",
             )
-            mask_label = class_labels[mask_class]
+            mask_label = source_labels_by_key[mask_class]
 
     total_weight = sum(spec["weight"] for spec in risk_specs)
     if risk_start > risk_end:
@@ -2039,8 +2072,8 @@ with st.expander("Build a risk map", expanded=False):
             result = weighted_sum(
                 aligned, [spec["weight"] for spec in risk_specs]
             )
-            if mask_on and mask_class is not None:
-                mask = _class_mask(classification, mask_class, chosen)
+            if mask_on and mask_class is not None and mask_source is not None:
+                mask = _class_mask(mask_source, mask_class, chosen)
                 mask = align_to(reference, mask.astype(float), method="nearest")
                 result = result.where(mask > 0)
             result.name = "risk"

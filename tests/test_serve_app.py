@@ -675,7 +675,9 @@ def test_app_risk_map_can_mask_to_a_class(project):
     app = run_app()
     app.selectbox(key="classification").select("landcover").run()
     app.checkbox(key="risk_mask_on").set_value(True).run()
+    app.selectbox(key="risk_mask_source").select("landcover").run()
     app.selectbox(key="risk_mask_class").select("Forêt (forest)").run()
+    assert "Other pixels become blank." in app.checkbox(key="risk_mask_on").help
     app.button(key="risk_build").click().run()
     assert not app.exception, [e.value for e in app.exception]
     labels = [metric.label for metric in app.metric]
@@ -683,6 +685,38 @@ def test_app_risk_map_can_mask_to_a_class(project):
     assert valid.value == "3"
     code = "\n".join(block.value for block in app.get("code"))
     assert "masked to Forêt (forest)" in code
+
+
+def test_app_ignores_binary_masks_and_offers_land_cover_classes(project):
+    hand = project / "data" / "derived" / "deltadtm"
+    hand.mkdir()
+    xr.DataArray(
+        np.zeros((Y.size, X.size)), dims=("y", "x"), coords={"y": Y, "x": X},
+        name="channel_mask", attrs={"legend": "0=not channel;1=channel"},
+    ).to_dataset().rio.write_crs("EPSG:32628").to_netcdf(hand / "HAND.nc")
+
+    occsol = project / "data" / "derived" / "geosenegal_occsol_2015"
+    occsol.mkdir()
+    codes = np.array([[1.0, 2.0, 3.0, 1.0]] * Y.size)
+    xr.DataArray(
+        codes, dims=("y", "x"), coords={"y": Y, "x": X}, name="occsol",
+        attrs={
+            "legend": "1=Savane (savanna);2=Forêt (forest);3=Cours d'eau (watercourse)"
+        },
+    ).to_dataset().rio.write_crs("EPSG:32628").to_netcdf(occsol / "occsol.nc")
+
+    app = run_app()
+    options = app.selectbox(key="classification").options
+    assert "deltadtm · channel_mask" not in options
+    assert "geosenegal_occsol_2015" in options
+
+    app.checkbox(key="risk_mask_on").set_value(True).run()
+    assert app.selectbox(key="risk_mask_source").value == "geosenegal_occsol_2015"
+    assert "Savane (savanna)" in app.selectbox(key="risk_mask_class").options
+    app.checkbox(key="variables_data/derived/geosenegal_occsol_2015_occsol").set_value(
+        False
+    ).run()
+    assert "geosenegal_occsol_2015" not in app.selectbox(key="risk_mask_source").options
 
 
 def test_app_panel_warns_when_variable_has_no_values_on_date(project):

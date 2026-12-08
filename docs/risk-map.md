@@ -54,8 +54,11 @@ risk layer should invert it: higher CRSI means healthier canopy and lower risk.
    - whether lower values mean higher risk
    - scaling
    - weight
-4. Optionally mask the result to one class. The mask comes from the class map at the date
-   selected in the sidebar.
+4. Optionally restrict the result to one class. Choose a class source and class; pixels outside
+   that class become blank. Available sources follow the class variables selected in the
+   sidebar, so a selected `geosenegal_occsol` map can provide its land-cover classes. Binary
+   masks such as channel/not-channel and valid/invalid are not offered as class sources. The
+   class map is read at the date selected in the sidebar.
 5. Press **Build risk map**. The section shows the map, its distribution, coverage counts and
    the formula, and offers the recipe as YAML.
 
