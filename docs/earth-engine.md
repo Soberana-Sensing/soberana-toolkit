@@ -50,6 +50,12 @@ reuse another NetCDF product's exact pixel coordinates and dimensions, set
 `processing.reference_grid` and, if needed, `reference_variable`. For HAND, export a buffered
 input for routing and use a reference-grid file when clipping the result back to the AOI.
 
+To add terrain slope, set `processing.terrain.slope.method` to `horn` (default) or
+`zevenbergen_thorne` and optionally name the output variable with `output.slope_variable` (default
+`slope_deg`). The slope is computed in degrees on the final projected lattice. Edge cells and cells
+whose 3x3 neighbourhood touches an invalid elevation are nodata. The kernels and the caveats for
+flat terrain are in [`terrain.md`](terrain.md).
+
 The DeltaDTM example uses asset
 `projects/sat-io/open-datasets/DELTARES/deltadtm_v1-1`, band `b1`. DeltaDTM v1.1 was published in
 2024 and has no single acquisition date published. Its source inputs include Copernicus GLO-30
