@@ -32,7 +32,7 @@ def test_rasterise_burns_class_codes_and_leaves_gaps_nan():
     assert np.isnan(values).any() and (values == 3).any()
     assert ds["x"].values[0] <= 299900 + 30 and ds["x"].values[-1] >= 300200 - 30
     assert ds["landcover"].attrs["legend"] == "3=Savane (savanna)"
-    assert ds["crs"].item() == 32628
+    assert ds.rio.crs.to_epsg() == 32628
 
 
 def test_rasterise_pixel_centres_sit_on_grid_lattice():

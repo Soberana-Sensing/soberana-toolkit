@@ -298,6 +298,8 @@ def _write_metadata(cfg: dict, grid, aoi_path: str | None, output: Path) -> Path
         "grid": grid.name,
         "crs": grid.crs_label,
         "resolution": grid.resolution,
+        "extent": dict(zip(("west", "south", "east", "north"), grid.extent))
+        if grid.extent is not None else None,
         "aoi_geojson": aoi_path,
         "masked_values": cfg["masked_values"],
         "resampling": cfg["resampling"],

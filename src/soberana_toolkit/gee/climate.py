@@ -4,7 +4,7 @@ CHIRPS and ERA5-Land differ in cadence and in what their bands mean, so the conf
 variable, how a day is formed and how a month is formed. Rainfall and other accumulations use
 ``sum``; state variables use ``mean``. The same extractor writes:
 
-* one native-grid monthly raster per variable, so the values keep the source resolution;
+* one monthly raster per variable, reprojected to the named project grid;
 * one daily AOI table and one monthly AOI table per source, for time-series work and models.
 
 Run from the project root:
@@ -112,6 +112,18 @@ def load_config(path: str | Path) -> dict:
     output_dir = output.get("dir")
     if not isinstance(output_dir, str) or not output_dir:
         raise KeyError(f"{path}: output.dir is required")
+    resampling = str((data.get("processing") or {}).get("resampling", "bilinear"))
+    if resampling not in {"near", "bilinear", "bicubic"}:
+        raise ValueError(f"{path}: processing.resampling must be near, bilinear, or bicubic")
+    native = source.get("native_resolution")
+    if native is not None:
+        try:
+            native = float(native)
+        except (TypeError, ValueError):
+            raise ValueError(f"{path}: source.native_resolution must be numeric") from None
+        if not np.isfinite(native) or native <= 0:
+            raise ValueError(f"{path}: source.native_resolution must be positive")
+    visualization_only = bool(output.get("visualization_only", False))
     return {
         "name": str(data.get("name", path.stem)),
         "grid": str(data["grid"]),
@@ -128,6 +140,10 @@ def load_config(path: str | Path) -> dict:
         "raster": bool(output.get("raster", True)),
         "aoi_daily": str(output.get("aoi_daily", "aoi_daily.nc")),
         "aoi_monthly": str(output.get("aoi_monthly", "aoi_monthly.nc")),
+        "aoi_scale_m": output.get("aoi_scale_m"),
+        "resampling": resampling,
+        "native_resolution": native,
+        "visualization_only": visualization_only,
     }
 
 
@@ -172,7 +188,10 @@ def _month_image(ee, cfg: dict, month: date):
     collection = ee.ImageCollection(cfg["collection"]).filterDate(
         month.isoformat(), next_month(month).isoformat()
     )
-    return _reduced_image(ee, collection, cfg["variables"], "monthly_reducer"), collection.size()
+    image = _reduced_image(ee, collection, cfg["variables"], "monthly_reducer")
+    if cfg["resampling"] != "near":
+        image = image.resample(cfg["resampling"])
+    return image, collection.size()
 
 
 def _empty_image(ee, variables: dict[str, ClimateVariable]):
@@ -191,7 +210,7 @@ def fetch_daily_aoi(ee, cfg: dict, geometry, grid: Grid) -> xr.Dataset:
     end = date.fromisoformat(cfg["time_end"])
     variables = cfg["variables"]
     names = list(variables)
-    scale = grid.resolution * METERS_PER_DEGREE
+    scale = float(cfg.get("aoi_scale_m") or grid.resolution * METERS_PER_DEGREE)
     dates: list[date] = []
     columns: dict[str, list[float]] = {name: [] for name in names}
 
@@ -273,7 +292,9 @@ def monthly_aoi(daily: xr.Dataset, variables: dict[str, ClimateVariable]) -> xr.
     return xr.Dataset(data, coords={"t": t})
 
 
-def fetch_month(ee, image, grid_info: dict, variables: dict[str, ClimateVariable]) -> dict:
+def fetch_month(
+    ee, image, grid_info: dict, variables: dict[str, ClimateVariable], crs: str
+) -> dict:
     request = {
         "expression": image,
         "fileFormat": "NUMPY_NDARRAY",
@@ -287,7 +308,7 @@ def fetch_month(ee, image, grid_info: dict, variables: dict[str, ClimateVariable
                 "scaleY": -grid_info["scale"],
                 "translateY": grid_info["translate_y"],
             },
-            "crsCode": "EPSG:4326",
+            "crsCode": crs,
         },
     }
     array = ee.data.computePixels(request)
@@ -300,6 +321,7 @@ def assemble_rasters(
     variables: dict[str, ClimateVariable],
     x: np.ndarray,
     y: np.ndarray,
+    crs: str = "EPSG:4326",
 ) -> xr.Dataset:
     t = np.array([np.datetime64(month.isoformat(), "ns") for month in months])
     data = {}
@@ -307,10 +329,11 @@ def assemble_rasters(
         stack = np.stack([frame[name] for frame in frames])
         data[name] = (("t", "y", "x"), stack, _variable_attrs(variable))
     ds = xr.Dataset(data, coords={"t": t, "y": y, "x": x})
-    return ds.rio.write_crs("EPSG:4326", grid_mapping_name="crs")
+    return ds.rio.write_crs(crs, grid_mapping_name="crs")
 
 
-def _write_metadata(cfg: dict, out_dir: Path, grid: Grid, months: list[date], paths: list[Path]):
+def _write_metadata(cfg: dict, out_dir: Path, grid: Grid, months: list[date], paths: list[Path],
+                    usage: str = "analysis"):
     reducers = {variable.monthly_reducer for variable in cfg["variables"].values()}
     temporal = {"period": "month"}
     if len(reducers) == 1:
@@ -323,6 +346,12 @@ def _write_metadata(cfg: dict, out_dir: Path, grid: Grid, months: list[date], pa
         "grid": grid.name,
         "crs": grid.crs_label,
         "resolution": grid.resolution,
+        "extent": dict(zip(
+            ("west", "south", "east", "north"), grid.extent
+        )) if grid.extent is not None else None,
+        "resampling": cfg.get("resampling", "near"),
+        "native_resolution": cfg.get("native_resolution"),
+        "usage": usage,
         "time_start": months[0].isoformat(),
         "time_end": months[-1].isoformat(),
         "aoi_geojson": cfg["aoi"].get("geojson") if isinstance(cfg["aoi"], dict) else None,
@@ -345,8 +374,24 @@ def _write_metadata(cfg: dict, out_dir: Path, grid: Grid, months: list[date], pa
     return path
 
 
+def check_upsampling(
+    grid: Grid, native_resolution: float | None, visualization_only: bool, name: str
+) -> str:
+    """Return the product's usage, refusing to upsample a coarse source into analysis output."""
+    upsampled = native_resolution is not None and grid.resolution < float(native_resolution)
+    if upsampled and not visualization_only:
+        raise ValueError(
+            f"{name}: grid resolution {grid.resolution:g} is finer than source native "
+            f"{native_resolution:g}; upsampled rasters are visualization-only. Set "
+            "output.visualization_only: true or use the source-native grid."
+        )
+    return "visualization_only" if upsampled else "analysis"
+
+
 def build(cfg: dict, ee, config_dir: Path = Path("config/grids")) -> dict[str, Path]:
     grid = load_grid(cfg["grid"], directory=config_dir)
+    native = cfg.get("native_resolution")
+    usage = check_upsampling(grid, native, bool(cfg.get("visualization_only")), cfg["name"])
     geojson = get_aoi(cfg["aoi"])
     geometry = (
         ee.FeatureCollection(geojson).geometry()
@@ -363,6 +408,7 @@ def build(cfg: dict, ee, config_dir: Path = Path("config/grids")) -> dict[str, P
 
     daily = fetch_daily_aoi(ee, cfg, geometry, grid)
     daily_path = out_dir / cfg["aoi_daily"]
+    daily_path.parent.mkdir(parents=True, exist_ok=True)
     daily.assign_attrs(
         source=cfg["collection"],
         time_coverage=f"{daily.t.values[0]} to {daily.t.values[-1]} (daily)",
@@ -371,6 +417,7 @@ def build(cfg: dict, ee, config_dir: Path = Path("config/grids")) -> dict[str, P
 
     monthly = monthly_aoi(daily, cfg["variables"])
     monthly_path = out_dir / cfg["aoi_monthly"]
+    monthly_path.parent.mkdir(parents=True, exist_ok=True)
     monthly.assign_attrs(
         source=cfg["collection"],
         time_coverage=f"{monthly.t.values[0]} to {monthly.t.values[-1]} (monthly)",
@@ -391,17 +438,21 @@ def build(cfg: dict, ee, config_dir: Path = Path("config/grids")) -> dict[str, P
                 }
                 frames.append(empty)
             else:
-                frames.append(fetch_month(ee, image, info, cfg["variables"]))
-        rasters = assemble_rasters(months, frames, cfg["variables"], x, y)
+                frames.append(fetch_month(ee, image, info, cfg["variables"], grid.crs_label))
+        rasters = assemble_rasters(months, frames, cfg["variables"], x, y, grid.crs_label)
         for name in cfg["variables"]:
             path = out_dir / f"{name}.nc"
-            rasters[[name]].assign_attrs(
-                source=cfg["collection"],
-                time_coverage=f"{months[0].isoformat()} to {months[-1].isoformat()} (monthly)",
-            ).to_netcdf(path)
+            attrs = {
+                "source": cfg["collection"],
+                "time_coverage": f"{months[0].isoformat()} to {months[-1].isoformat()} (monthly)",
+                "usage": usage,
+            }
+            if native is not None:
+                attrs["native_resolution"] = float(native)
+            rasters[[name]].assign_attrs(**attrs).to_netcdf(path)
             written[name] = path
 
-    metadata = _write_metadata(cfg, out_dir, grid, months, list(written.values()))
+    metadata = _write_metadata(cfg, out_dir, grid, months, list(written.values()), usage)
     written["metadata"] = metadata
     return written
 

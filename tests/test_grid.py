@@ -91,7 +91,7 @@ def test_empty_grid_file_reports_missing_keys(write_grid):
 @pytest.mark.parametrize(
     ("override", "message"),
     [
-        ({"resolution_policy": "grid_only"}, "resolution_policy 'grid_only'"),
+        ({"resolution_policy": "native_or_gird"}, "resolution_policy 'native_or_gird'"),
         ({"align": "centre"}, "align 'centre'"),
         ({"resolution": -30}, "resolution must be positive"),
     ],
@@ -170,6 +170,53 @@ def test_snap_extent_lands_on_whole_pixels_in_grid_crs(tmp_path):
     assert extent["east"] - extent["west"] < (x1 - x0) + 60
 
 
+def test_fixed_grid_extent_is_returned_for_contained_aoi(write_grid):
+    from pyproj import Transformer
+
+    from soberana_toolkit.grid import snap_extent
+
+    grid = load_grid(write_grid(
+        text=(
+            "name: g\ncrs: EPSG:32628\nresolution: 30\n"
+            "resolution_policy: grid_only\nalign: upper-left\n"
+            "extent: {west: 351840, south: 1425360, east: 362460, north: 1434570}\n"
+        )
+    ))
+    inverse = Transformer.from_crs(32628, 4326, always_xy=True)
+    west, south = inverse.transform(351900, 1425420)
+    east, north = inverse.transform(362400, 1434480)
+    extent = snap_extent((west, south, east, north), grid)
+    assert extent == {
+        "west": 351840.0, "south": 1425360.0, "east": 362460.0,
+        "north": 1434570.0, "crs": "EPSG:32628",
+    }
+
+
+def test_fixed_grid_coordinates_have_expected_shape(write_grid):
+    grid = load_grid(write_grid(
+        text=(
+            "name: g\ncrs: EPSG:32628\nresolution: 30\n"
+            "resolution_policy: grid_only\nalign: upper-left\n"
+            "extent: {west: 351840, south: 1425360, east: 362460, north: 1434570}\n"
+        )
+    ))
+    x, y = grid.coordinates()
+    assert x.shape == (354,)
+    assert y.shape == (307,)
+    assert (x[0], x[-1], y[0], y[-1]) == (351855, 362445, 1425375, 1434555)
+
+
+def test_fixed_extent_requires_grid_only_policy(write_grid):
+    with pytest.raises(ValueError, match="fixed extent requires resolution_policy 'grid_only'"):
+        load_grid(write_grid(
+            text=(
+                "name: g\ncrs: EPSG:32628\nresolution: 30\n"
+                "resolution_policy: native_or_grid\nalign: upper-left\n"
+                "extent: {west: 0, south: 0, east: 90, north: 90}\n"
+            )
+        ))
+
+
 def test_snap_extent_is_identical_for_identical_aoi(tmp_path):
     from soberana_toolkit.grid import snap_extent
 
@@ -217,6 +264,85 @@ def test_snap_to_lattice_aligns_offset_products():
     assert np.all((s2.y.values / 30 - 0.5) % 1 == 0)
     assert np.isfinite(s1.v.values).all()
     assert np.isfinite(s2.v.values).all()
+
+
+def test_snap_to_lattice_reindexes_to_fixed_extent():
+    import numpy as np
+    import xarray as xr
+
+    from soberana_toolkit.grid import snap_to_lattice
+
+    extent = {"west": 0.0, "south": 0.0, "east": 90.0, "north": 90.0}
+    x = 15.0 + 30.0 * np.arange(2)
+    y = 15.0 + 30.0 * np.arange(2)
+    source = xr.Dataset(
+        {"v": (("y", "x"), np.ones((2, 2)))},
+        coords={"x": x, "y": y},
+    )
+    aligned = snap_to_lattice(source, 30, extent)
+    np.testing.assert_array_equal(aligned.x, [15, 45, 75])
+    np.testing.assert_array_equal(aligned.y, [15, 45, 75])
+    assert np.isnan(aligned.v.values[-1]).all()
+
+
+def test_reproject_to_grid_sets_exact_coordinates_and_keeps_time(write_grid):
+    import numpy as np
+    import rioxarray  # noqa: F401
+    import xarray as xr
+
+    from soberana_toolkit.grid import reproject_to_grid
+
+    grid = load_grid(write_grid(
+        text=(
+            "name: g\ncrs: EPSG:32628\nresolution: 30\n"
+            "resolution_policy: grid_only\nalign: upper-left\n"
+            "extent: {west: 0, south: 0, east: 90, north: 90}\n"
+        )
+    ))
+    source = xr.Dataset(
+        {"v": (("t", "lat", "lon"), np.ones((2, 2, 2), dtype="float32"))},
+        coords={
+            "t": np.array(["2020-01-01", "2020-02-01"], dtype="datetime64[ns]"),
+            "lon": [15.0, 45.0],
+            "lat": [15.0, 45.0],
+        },
+    ).rio.write_crs("EPSG:32628")
+
+    aligned = reproject_to_grid(source, grid, resampling="near")
+
+    assert aligned.sizes == {"t": 2, "y": 3, "x": 3}
+    assert "lon" not in aligned.coords and "lat" not in aligned.coords
+    np.testing.assert_array_equal(aligned.x, [15, 45, 75])
+    np.testing.assert_array_equal(aligned.y, [15, 45, 75])
+    assert np.isfinite(aligned.v.values[:, :2, :2]).all()
+    assert np.isnan(aligned.v.values[:, 2, :]).all()
+    assert aligned.rio.crs.to_epsg() == 32628
+
+
+def test_reproject_to_grid_drops_stale_grid_mapping_metadata(write_grid):
+    import numpy as np
+    import rioxarray  # noqa: F401
+    import xarray as xr
+
+    from soberana_toolkit.grid import reproject_to_grid
+
+    grid = load_grid(write_grid(
+        text=(
+            "name: g\ncrs: EPSG:32628\nresolution: 30\n"
+            "resolution_policy: grid_only\nalign: upper-left\n"
+            "extent: {west: 0, south: 0, east: 90, north: 90}\n"
+        )
+    ))
+    source = xr.Dataset(
+        {"v": (("y", "x"), np.ones((2, 2), dtype="float32"))},
+        coords={"x": [15.0, 45.0], "y": [15.0, 45.0]},
+    ).rio.write_crs("EPSG:32628")
+    source["spatial_ref"].attrs["GeoTransform"] = "0 30 0 0 0 30"
+
+    aligned = reproject_to_grid(source, grid, resampling="near")
+
+    assert "spatial_ref" not in aligned.coords
+    assert aligned.rio.transform().a == 30.0
 
 
 def test_load_raster_lattice_preserves_reference_coordinates(tmp_path):

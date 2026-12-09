@@ -18,6 +18,7 @@ from soberana_toolkit.verify import (
     main,
     verify_file,
     verify_path,
+    verify_tree,
 )
 
 CRS = "EPSG:32628"
@@ -61,6 +62,133 @@ def test_aligned_cube_passes(grid, tmp_path):
     assert levels(findings) == []
 
 
+def fixed_grid(tmp_path, policy="grid_only"):
+    path = tmp_path / "fixed.yaml"
+    path.write_text(
+        "name: fixed\ncrs: EPSG:32628\nresolution: 30\n"
+        f"resolution_policy: {policy}\nalign: upper-left\n"
+        "extent: {west: 351840, south: 1425360, east: 362460, north: 1434570}\n"
+    )
+    return load_grid(path)
+
+
+def write_fixed_cube(path, *, x_shift=0, reverse_y=False, attrs=None):
+    x = 351855 + np.arange(354) * 30 + x_shift
+    y = 1425375 + np.arange(307) * 30
+    if reverse_y:
+        y = y[::-1]
+    data = np.ones((y.size, x.size), dtype="float32")
+    da = xr.DataArray(data, dims=("y", "x"), coords={"y": y, "x": x}, name="v")
+    da.rio.write_crs(CRS, inplace=True)
+    ds = da.to_dataset()
+    if attrs:
+        ds = ds.assign_attrs(attrs)
+    ds.to_netcdf(path)
+    return path
+
+
+def test_fixed_grid_checks_exact_coordinates_and_extent(tmp_path):
+    grid = fixed_grid(tmp_path)
+    good = write_fixed_cube(tmp_path / "good.nc")
+    assert levels(verify_file(good, grid, native_resolution=30)) == []
+
+    shifted = write_fixed_cube(tmp_path / "shifted.nc", x_shift=30)
+    findings = levels(verify_file(shifted, grid, native_resolution=30))
+    assert any(f.check == "grid_extent" for f in findings)
+
+    reversed_y = write_fixed_cube(tmp_path / "reversed.nc", reverse_y=True)
+    findings = levels(verify_file(reversed_y, grid, native_resolution=30))
+    assert any(f.check == "grid_extent" for f in findings)
+
+
+def test_buffer_grid_checks_lattice_but_allows_larger_extent(tmp_path):
+    grid = fixed_grid(tmp_path)
+    x = 351825 + np.arange(5) * 30
+    y = 1425345 + np.arange(5) * 30
+    data = xr.DataArray(
+        np.ones((5, 5)), dims=("y", "x"), coords={"y": y, "x": x}, name="v"
+    ).rio.write_crs(CRS)
+    path = tmp_path / "buffer.nc"
+    data.to_dataset().to_netcdf(path)
+    assert levels(verify_file(path, grid, native_resolution=30, exact_extent=False)) == []
+
+
+def test_verify_tree_checks_unconfigured_rasters_and_skips_summaries(tmp_path):
+    grid = fixed_grid(tmp_path)
+    root = tmp_path / "derived"
+    root.mkdir()
+    write_fixed_cube(root / "good.nc")
+    write_fixed_cube(root / "shifted.nc", x_shift=30)
+    xr.Dataset({"series": ("t", [1.0, 2.0])},
+               coords={"t": np.array(["2020-01-01", "2020-02-01"], dtype="datetime64[ns]")}) \
+        .to_netcdf(root / "summary.nc")
+
+    findings = verify_tree(root, grid)
+
+    assert any(f.check == "grid_extent" and "shifted.nc" in f.message for f in findings)
+    assert any(f.check == "spatial" and "summary.nc" in f.message for f in findings)
+
+
+def test_upsampled_source_is_rejected_unless_visualization_only(tmp_path):
+    grid = fixed_grid(tmp_path)
+    path = write_fixed_cube(tmp_path / "upsampled.nc")
+
+    findings = verify_file(path, grid, native_resolution=1000)
+    assert any(f.check == "upsampling" for f in levels(findings))
+
+    findings = verify_file(path, grid, native_resolution=1000, allow_upsampling=True)
+    assert levels(findings) == []
+    assert any(f.check == "upsampling" for f in levels(findings, "warning"))
+
+
+def test_verify_tree_respects_visualization_only_marker(tmp_path):
+    grid = fixed_grid(tmp_path)
+    root = tmp_path / "derived"
+    root.mkdir()
+    write_fixed_cube(
+        root / "viz.nc",
+        attrs={"native_resolution": 1000.0, "usage": "visualization_only"},
+    )
+    write_fixed_cube(root / "analysis.nc", attrs={"native_resolution": 1000.0})
+
+    findings = verify_tree(root, grid)
+
+    errors = levels(findings)
+    warnings = levels(findings, "warning")
+    assert not any(f.check == "upsampling" and "viz.nc" in f.message for f in errors)
+    assert any(f.check == "upsampling" and "analysis.nc" in f.message for f in errors)
+    assert any(f.check == "upsampling" and "visualization-only" in f.message for f in warnings)
+
+
+def test_dataset_config_rejects_undeclared_upsampling(tmp_path, grid, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    config = create_dataset_config(tmp_path, grid)
+    text = config.read_text().replace("native_resolution: 10", "native_resolution: 1000")
+    config.write_text(text)
+    output_dir = tmp_path / "data" / "derived" / "s2"
+    output_dir.mkdir(parents=True)
+    write_cube(output_dir / "NDVI.nc")
+
+    assert any(f.check == "upsampling" for f in levels(check_dataset_config(config)))
+
+
+def test_dataset_config_accepts_declared_visualization_only(tmp_path, grid, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    config = create_dataset_config(tmp_path, grid)
+    text = config.read_text().replace(
+        "native_resolution: 10", "native_resolution: 1000"
+    ) + "  visualization_only: true\n"
+    config.write_text(text)
+    output_dir = tmp_path / "data" / "derived" / "s2"
+    output_dir.mkdir(parents=True)
+    write_cube(output_dir / "NDVI.nc")
+
+    findings = check_dataset_config(config)
+
+    assert levels(findings) == []
+    assert any(f.check == "upsampling" for f in levels(findings, "warning"))
+
+
 def test_wrong_pixel_size_fails(grid, tmp_path):
     path = write_cube(tmp_path / "res20.nc", res=20)
     findings = verify_file(path, grid, native_resolution=10)
@@ -70,7 +198,7 @@ def test_wrong_pixel_size_fails(grid, tmp_path):
 def test_upsampling_rejected(grid, tmp_path):
     path = write_cube(tmp_path / "fine.nc", res=15)
     findings = verify_file(path, grid, native_resolution=20)
-    assert any(f.check == "resolution_policy" for f in levels(findings))
+    assert any(f.check == "upsampling" for f in levels(findings))
 
 
 def test_wrong_crs_fails(grid, tmp_path):
@@ -333,6 +461,22 @@ def test_verify_path_accepts_a_single_file(grid, tmp_path):
     path = write_cube(tmp_path / "one.nc", res=20)
     findings = verify_path(path, grid, 10, "s2")
     assert any(f.check == "pixel_size" for f in levels(findings))
+
+
+def test_verify_path_excludes_declared_non_spatial_products(grid, tmp_path):
+    root = tmp_path / "outputs"
+    root.mkdir()
+    write_cube(root / "raster.nc")
+    xr.Dataset(
+        {"series": ("t", [1.0, 2.0])},
+        coords={"t": np.array(["2020-01-01", "2020-02-01"], dtype="datetime64[ns]")},
+    ).to_netcdf(root / "aoi_daily.nc")
+
+    findings = verify_path(
+        root, grid, 10, "example", exclude={"aoi/aoi_daily.nc"}
+    )
+
+    assert levels(findings) == []
 
 
 def test_verify_path_warns_when_output_is_not_produced_yet(grid, tmp_path):

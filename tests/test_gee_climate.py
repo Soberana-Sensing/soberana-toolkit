@@ -11,6 +11,7 @@ from soberana_toolkit.gee.climate import (
     _earth_engine,
     _write_metadata,
     assemble_rasters,
+    check_upsampling,
     day_starts,
     load_config,
     monthly_aoi,
@@ -150,6 +151,23 @@ def grid() -> Grid:
         align="upper-left",
         path=Path("g.yaml"),
     )
+
+
+def test_upsampling_guard_marks_visualization_only_or_refuses():
+    utm = Grid(
+        name="utm28_30m",
+        crs=32628,
+        resolution=30.0,
+        policy="grid_only",
+        align="upper-left",
+        path=Path("g.yaml"),
+        extent=(351840.0, 1425360.0, 362460.0, 1434570.0),
+    )
+    assert check_upsampling(utm, 5566.0, True, "chirps") == "visualization_only"
+    assert check_upsampling(utm, 10.0, False, "s2") == "analysis"
+
+    with pytest.raises(ValueError, match="visualization-only"):
+        check_upsampling(utm, 5566.0, False, "chirps")
 
 
 def test_earth_engine_import_rejects_the_unrelated_ee_package(monkeypatch):
