@@ -184,13 +184,12 @@ def _geojson_geometries(path: Path) -> list[dict]:
     return geometries
 
 
-def _clip_to_reference_grid(
+def _match_reference_grid(
     result: xr.Dataset,
-    clip_aoi: Path,
     reference_grid: Path,
     reference_variable: str | None,
+    clip_aoi: Path | None = None,
 ) -> xr.Dataset:
-    geometries = _geojson_geometries(clip_aoi)
     reference = load_raster_lattice(reference_grid, reference_variable)
     if not CRS.from_user_input(result.rio.crs).equals(reference.crs):
         raise ValueError(f"{reference_grid}: CRS does not match the buffered DEM")
@@ -224,6 +223,9 @@ def _clip_to_reference_grid(
         x_name: indices(x_source, x_target, "x"),
         y_name: indices(y_source, y_target, "y"),
     })
+    if clip_aoi is None:
+        return result
+    geometries = _geojson_geometries(clip_aoi)
     return result.rio.clip(geometries, crs="EPSG:4326", drop=False)
 
 
@@ -257,23 +259,23 @@ def build_hand_netcdf(
         elevation_units=elevation_units,
         max_fill_depth_m=max_fill_depth_m,
     )
-    if clip_aoi is not None:
-        clip_aoi = Path(clip_aoi)
-        if reference_grid is None:
-            raise ValueError("--reference-grid is required with --clip-aoi to preserve project pixels")
+    if reference_grid is not None:
         reference_grid = Path(reference_grid)
-        result = _clip_to_reference_grid(
-            result, clip_aoi, reference_grid, reference_variable
+        result = _match_reference_grid(
+            result, reference_grid, reference_variable, clip_aoi
         )
+    elif clip_aoi is not None:
+        raise ValueError("--reference-grid is required with --clip-aoi to preserve project pixels")
     result.attrs.update({
         "source_file": str(input_path),
         "source_variable": variable,
         "generated_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     })
-    if clip_aoi is not None:
-        result.attrs["clip_aoi"] = str(clip_aoi)
+    if reference_grid is not None:
         result.attrs["reference_grid"] = str(reference_grid)
         result.attrs["reference_variable"] = reference_variable or ""
+    if clip_aoi is not None:
+        result.attrs["clip_aoi"] = str(clip_aoi)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     result.to_netcdf(output_path)
     return output_path
@@ -307,7 +309,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--reference-grid",
         type=Path,
-        help="NetCDF raster whose exact x/y coordinates define the clipped output grid",
+        help="NetCDF raster whose exact x/y coordinates define the output grid",
     )
     parser.add_argument(
         "--reference-variable",
