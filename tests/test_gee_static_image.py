@@ -4,6 +4,7 @@ import numpy as np
 
 from soberana_toolkit.gee.static_image import (
     _reference_grid,
+    _slope,
     assemble,
     fetch_image,
     image_for_grid,
@@ -43,6 +44,8 @@ def test_deltadtm_example_config_loads(monkeypatch):
     assert cfg["band"] == "b1"
     assert cfg["masked_values"] == [30.0]
     assert cfg["acquisition_date"] == "no single acquisition date published"
+    assert cfg["slope_method"] == "horn"
+    assert cfg["slope_variable"] == "slope_deg"
 
 
 def test_reference_grid_reuses_exact_pixel_centres(tmp_path, grid):
@@ -100,6 +103,55 @@ def test_assemble_writes_elevation_and_coverage_mask():
     assert result["valid_mask"].values.tolist() == [[1, 0], [1, 1]]
     assert result["valid_mask"].attrs["legend"] == "0=invalid;1=valid"
     assert result.rio.crs.to_epsg() == 32628
+
+
+def test_slope_is_degrees_and_masks_edges_and_invalid_neighbours():
+    x = np.arange(5) * 10.0
+    y = np.arange(5) * 10.0
+    elevation = np.tile(x, (y.size, 1))
+    valid = np.ones(elevation.shape, dtype=bool)
+
+    slope = _slope(elevation, valid, x, y, "horn")
+
+    np.testing.assert_allclose(slope[1:-1, 1:-1], 45.0)
+    assert np.isnan(slope[0]).all()
+
+    valid[2, 2] = False
+    masked_slope = _slope(elevation, valid, x, y, "horn")
+    assert np.isnan(masked_slope[2, 2])
+    assert np.isnan(masked_slope[1, 1])
+
+
+def test_assemble_adds_configured_slope_layer():
+    x = np.arange(5) * 10.0
+    y = np.arange(5) * 10.0
+    elevation = np.tile(x, (y.size, 1))
+    cfg = {
+        "asset_id": "projects/example/image",
+        "acquisition_date": "no single date published",
+        "band": "b1",
+        "citation": "",
+        "description": "Static terrain elevation.",
+        "license": "",
+        "masked_values": [],
+        "native_resolution": 30,
+        "provider": "",
+        "resampling": "bilinear",
+        "slope_method": "horn",
+        "slope_variable": "slope_deg",
+        "source_window": "static; no date published",
+        "units": "m",
+        "valid_mask": "valid_mask",
+        "variable": "dem",
+    }
+
+    result = assemble(
+        cfg, elevation, np.ones(elevation.shape, dtype=bool), x, y, "EPSG:32628"
+    )
+
+    assert result["slope_deg"].attrs["units"] == "degrees"
+    np.testing.assert_allclose(result["slope_deg"].values[1:-1, 1:-1], 45.0)
+    assert np.isnan(result["slope_deg"].values[0]).all()
 
 
 def test_fetch_image_respects_earth_engine_mask_and_grid():

@@ -27,9 +27,13 @@ source:
 
 processing:
   resample: bilinear
+  terrain:
+    slope:
+      method: horn
 
 output:
   dir: data/derived/deltadtm
   file: deltadtm.nc
   variable: dem
+  slope_variable: slope_deg
   valid_mask: deltadtm_valid
