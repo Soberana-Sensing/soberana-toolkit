@@ -84,9 +84,10 @@ upstream-area threshold, then measures elevation above the first downstream chan
 output contains `HAND`, `channel_mask`, `upstream_area_km2`, and `conditioning_delta_m`.
 Valid-data edges are treated as outlets, so use a buffered DEM rather than one clipped to the AOI.
 By default all depressions are filled; `--max-fill-depth-m` leaves deeper depressions unresolved.
-Pass `--clip-aoi` with the original GeoJSON and `--reference-grid` with the consuming project's AOI
-NetCDF to route over the buffer, then mask to the AOI while retaining the reference raster's exact
-coordinates and dimensions. Use `--overwrite` to replace an existing output.
+Pass `--reference-grid` with the consuming project's AOI NetCDF to route over the buffer, then keep
+only the reference raster's exact coordinates and dimensions. Add `--clip-aoi` with the original
+GeoJSON to also mask cells outside the AOI polygon; omit it when the product should stay valid over
+the whole rectangle. Use `--overwrite` to replace an existing output.
 
 For the Copernicus GLO-30 DEM with source acquisitions from 2011–2015, for example:
 
@@ -94,9 +95,11 @@ For the Copernicus GLO-30 DEM with source acquisitions from 2011–2015, for exa
 python -m soberana_toolkit.hydrology.hand \
   data/interim/hand/dem_buffer.nc data/derived/terrain/HAND.nc \
   --variable dem --elevation-units m --stream-threshold-km2 0.5 \
-  --clip-aoi data/aoi/site.geojson --reference-grid data/derived/terrain/dem.nc \
+  --reference-grid data/derived/terrain/dem.nc \
   --reference-variable dem --overwrite
 ```
+
+Add `--clip-aoi data/aoi/site.geojson` to mask to a polygon as well.
 
 The `0.5 km2` stream threshold is illustrative, not a recommended cutoff. Choose it for the
 consuming project and inspect the output channel mask and conditioning delta before interpreting

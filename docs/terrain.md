@@ -156,10 +156,11 @@ as a covariate.
 | `conditioning_delta_m` | m | Depression-filled elevation minus input elevation. |
 
 The output attributes record the threshold, maximum fill depth, outlet rule, grid CRS, source file,
-and PyFlwDir version. `--clip-aoi` with `--reference-grid` routes over the buffer, then masks to the
-AOI while keeping the reference raster's exact coordinates and dimensions. The buffer is not a
-catchment boundary: compare results from a larger buffer before treating edge-adjacent values as
-stable.
+and PyFlwDir version. `--reference-grid` routes over the buffer, then keeps the reference raster's
+exact coordinates and dimensions. `--clip-aoi` additionally masks to the AOI polygon and turns
+outside cells to NaN; without it the output stays valid across the whole rectangle. The buffer is
+not a catchment boundary: compare results from a larger buffer before treating edge-adjacent values
+as stable.
 
 ## Validating channels against vector data
 

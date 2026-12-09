@@ -101,3 +101,26 @@ def test_build_hand_netcdf_routes_on_buffer_then_preserves_reference_grid(
         source, "dem", target, 2.0, clip_aoi=aoi,
         reference_grid=reference, reference_variable="dem", overwrite=True,
     )
+
+
+def test_build_hand_netcdf_can_match_reference_grid_without_clipping(
+    tmp_path, sloping_dem
+):
+    source = tmp_path / "dem_buffer.nc"
+    reference = tmp_path / "dem_aoi.nc"
+    target = tmp_path / "HAND_full.nc"
+    sloping_dem.to_dataset().to_netcdf(source)
+    sloping_dem.isel(y=[0, 1], x=[1, 2]).to_dataset().to_netcdf(reference)
+
+    build_hand_netcdf(
+        source, "dem", target, 2.0,
+        reference_grid=reference, reference_variable="dem",
+    )
+
+    with xr.open_dataset(target, decode_coords="all") as result:
+        assert result.sizes["x"] == 2
+        assert result.sizes["y"] == 2
+        np.testing.assert_array_equal(result.x.values, [1500.0, 2500.0])
+        np.testing.assert_array_equal(result.y.values, [1500.0, 2500.0])
+        assert "clip_aoi" not in result.attrs
+        assert np.isfinite(result["HAND"].values).all()
