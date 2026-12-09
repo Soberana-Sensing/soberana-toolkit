@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import geopandas as gpd
 import numpy as np
+import rioxarray  # noqa: F401
 import xarray as xr
 from rasterio.features import rasterize
 from rasterio.transform import from_origin
@@ -42,9 +43,9 @@ def rasterise_classes(
         shapes, out_shape=(height, width), transform=transform, fill=-1, dtype="int16"
     )
 
-    values = np.where(burned < 0, np.nan, burned).astype("float32")
+    values = np.where(burned < 0, np.nan, burned).astype("float32")[::-1]
     x = extent["west"] + (np.arange(width) + 0.5) * r
-    y = extent["north"] - (np.arange(height) + 0.5) * r
+    y = extent["south"] + (np.arange(height) + 0.5) * r
     ds = xr.Dataset(
         {variable: (("y", "x"), values)},
         coords={"x": x, "y": y, "crs": grid.crs},
@@ -53,4 +54,4 @@ def rasterise_classes(
         "long_name": variable,
         "legend": ";".join(f"{code}={label}" for code, label in sorted(labels.items())),
     }
-    return ds
+    return ds.rio.write_crs(grid.crs, grid_mapping_name="crs")

@@ -203,6 +203,15 @@ resolution and the source's native resolution. Data finer than the grid is coars
 data coarser than the grid keeps its native resolution. Pixel size never shrinks, so no product
 claims detail it does not have.
 
+Use `resolution_policy: grid_only` when every output must have one pixel size, and add fixed
+`extent` bounds to the grid when every output must also share the same coordinates and dimensions.
+Coarser source data can be reprojected to that lattice for overlay, but does not gain finer
+information. That reprojection is upsampling, so it is display-only: a dataset that puts a coarse
+source on a finer grid must declare `output.visualization_only: true`; the verifier then accepts it
+as a warning. Undeclared upsampling is an error, and the climate extractor refuses to build one.
+Downsampling a finer source is always allowed. `soberana_toolkit.verify` checks the exact lattice;
+`--scan-derived` also checks unregistered rasters under a derived-data directory.
+
 ## Running the Sentinel-2 pipeline
 
 ```sh

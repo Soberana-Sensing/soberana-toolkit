@@ -67,9 +67,12 @@ different version.
 ## Climate series (CHIRPS and ERA5-Land)
 
 `soberana_toolkit.gee.climate` reads rainfall and reanalysis variables over the project AOI. It
-writes one native-grid monthly raster per variable, plus a daily AOI table and a monthly AOI table
-per source. The AOI tables are small and are meant for time-series inspection and later model
-features; the rasters keep the source resolution instead of being upsampled to the project grid.
+writes one monthly raster per variable, plus a daily AOI table and a monthly AOI table per source.
+The AOI tables are small and are meant for time-series inspection and later model features; they
+are computed at native scale. By default the rasters stay on the source grid, so coarse climate
+fields are never upsampled. A project that wants a display layer on a finer grid must set
+`output.visualization_only: true`; the extractor then tags those rasters `usage:
+visualization_only` and the verifier reports them as warnings, not analysis input.
 
 Examples:
 

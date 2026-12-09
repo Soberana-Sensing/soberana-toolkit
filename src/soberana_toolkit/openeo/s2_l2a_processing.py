@@ -51,8 +51,8 @@ N_VALID_DESCRIPTION = (
 N_IMAGES_DESCRIPTION = (
     "Number of input observations selected for the composite period before per-pixel masking."
 )
- 
- 
+
+
 def _check(value, allowed, label):
     if value not in allowed:
         raise ValueError(f"{label}: '{value}' not valid. Use one of: {', '.join(sorted(allowed))}")
@@ -340,6 +340,8 @@ def write_metadata(cfg: dict, out_dir: Path, grid: Grid, job_id=None) -> Path:
         "grid_sha256": grid.sha256(),
         "crs": grid.crs_label,
         "resolution": grid.resolution,
+        "extent": dict(zip(("west", "south", "east", "north"), grid.extent))
+        if grid.extent is not None else None,
         "resolution_policy": grid.policy,
         "time_start": str(cfg["source"]["time_start"]),
         "time_end": str(cfg["source"]["time_end"]),
@@ -381,6 +383,7 @@ def split_netcdf_by_band(
     crs: int | str,
     descriptions: dict[str, str] | None = None,
     resolution: float | None = None,
+    extent: dict | None = None,
 ) -> list[Path]:
     """Write one NetCDF per requested band from an openEO multi-band result."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -422,7 +425,7 @@ def split_netcdf_by_band(
                 selected[band].attrs["description"] = descriptions[band]
                 selected.attrs["description"] = descriptions[band]
             if resolution is not None:
-                selected = snap_to_lattice(selected, resolution)
+                selected = snap_to_lattice(selected, resolution, extent=extent)
             selected = selected.rio.write_crs(crs, grid_mapping_name="crs")
             for variable in selected.variables.values():
                 variable.encoding.pop("chunksizes", None)
@@ -514,6 +517,7 @@ def main(path: str, run: bool, check: bool):
                     grid.crs,
                     _output_descriptions(cfg),
                     grid.resolution,
+                    None if cfg.get("grid_extent") == "buffer" else grid.extent,
                 )
             for output in outputs:
                 print(f"output written to {output}")
@@ -522,10 +526,10 @@ def main(path: str, run: bool, check: bool):
 
     meta_path = write_metadata(cfg, out_dir, grid, job_id=getattr(job, "job_id", None))
     print(f"run metadata written to {meta_path}")
- 
- 
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     main(sys.argv[1], run="--run" in sys.argv, check="--check" in sys.argv)
- 
+

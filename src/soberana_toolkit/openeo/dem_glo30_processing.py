@@ -219,6 +219,8 @@ def write_metadata(cfg: dict, out_dir: Path, grid: Grid, job_id=None) -> Path:
         "grid_sha256": grid.sha256(),
         "crs": grid.crs_label,
         "resolution": grid.resolution,
+        "extent": dict(zip(("west", "south", "east", "north"), grid.extent))
+        if grid.extent is not None else None,
         "resolution_policy": grid.policy,
         "effective_resolution": effective_resolution(grid, float(cfg["source"].get("native_resolution", 30))),
         "aoi_geojson": cfg["aoi"]["geojson"],
@@ -269,7 +271,8 @@ def main(path: str, run: bool, check: bool):
                     raise ValueError(f"expected one NetCDF result to split, found {len(netcdf_files)}: "
                                      f"{netcdf_files}")
                 outputs = split_netcdf_by_band(netcdf_files[0], list(cfg["output"]["bands"]), out_dir,
-                                               grid.crs, _output_descriptions(cfg), grid.resolution)
+                                               grid.crs, _output_descriptions(cfg), grid.resolution,
+                                               None if cfg.get("grid_extent") == "buffer" else grid.extent)
             for output in outputs:
                 print(f"output written to {output}")
         else:

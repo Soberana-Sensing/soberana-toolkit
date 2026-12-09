@@ -78,8 +78,15 @@ def _uniform(axis: np.ndarray) -> bool:
 
 
 def check_dataset(ds: xr.Dataset, grid: Grid, native_resolution: float | None = None,
-                  source: str = "<dataset>", timeline: Timeline | None = None) -> list[Finding]:
-    """Check one open dataset against a grid and, when given, its timeline."""
+                  source: str = "<dataset>", timeline: Timeline | None = None,
+                  exact_extent: bool = True,
+                  allow_upsampling: bool = False,
+                  note_upsampling: bool = True) -> list[Finding]:
+    """Check one open dataset against a grid and, when given, its timeline.
+
+    A raster finer than its source is upsampled: valid for display, never for statistics or
+    models. ``allow_upsampling`` accepts it only as an explicitly visualization-only product.
+    """
     findings: list[Finding] = []
 
     actual_crs = ds.rio.crs
@@ -95,7 +102,10 @@ def check_dataset(ds: xr.Dataset, grid: Grid, native_resolution: float | None = 
         findings.append(_error("axes", f"{source}: {exc}"))
         return findings
 
-    expected = grid.expected_pixel_size(native_resolution)
+    expected = (
+        grid.resolution if allow_upsampling
+        else grid.expected_pixel_size(native_resolution)
+    )
     tol = max(abs(expected) * TOLERANCE, 1e-9)
     px, py = abs(dx), abs(dy)
     if abs(px - py) > tol:
@@ -104,10 +114,19 @@ def check_dataset(ds: xr.Dataset, grid: Grid, native_resolution: float | None = 
         findings.append(_error(
             "pixel_size",
             f"{source}: {px:g} != expected {expected:g} (grid {grid.resolution:g}, native {native_resolution})"))
-    if native_resolution is not None and px < native_resolution - tol:
-        findings.append(_error(
-            "resolution_policy",
-            f"{source}: pixel {px:g} is finer than native {native_resolution:g}; upsampling not allowed"))
+    if (
+        native_resolution is not None
+        and px < native_resolution - tol
+    ):
+        message = (
+            f"{source}: {px:g} is finer than native {native_resolution:g}; "
+            "upsampled rasters are not usable for statistics or models"
+        )
+        if allow_upsampling:
+            if note_upsampling:
+                findings.append(_warning("upsampling", f"{message} (declared visualization-only)"))
+        else:
+            findings.append(_error("upsampling", message))
 
     if not _uniform(ds[x_name].values):
         findings.append(_error("axes", f"{source}: x coordinate not evenly spaced"))
@@ -120,6 +139,39 @@ def check_dataset(ds: xr.Dataset, grid: Grid, native_resolution: float | None = 
     ds_x = ds[x_name].values
     if not (np.all(np.diff(ds_x) < 0) or np.all(np.diff(ds_x) > 0)):
         findings.append(_error("axes", f"{source}: x coordinate not monotonic"))
+
+    if grid.extent is not None:
+        expected_x, expected_y = grid.coordinates()
+        if exact_extent:
+            same_x = ds_x.shape == expected_x.shape and np.allclose(
+                ds_x, expected_x, rtol=0, atol=1e-6
+            )
+            same_y = ds_y.shape == expected_y.shape and np.allclose(
+                ds_y, expected_y, rtol=0, atol=1e-6
+            )
+            if not (same_x and same_y):
+                findings.append(_error(
+                    "grid_extent",
+                    f"{source}: spatial coordinates do not match the exact extent of grid "
+                    f"'{grid.name}' ({expected_x.size}x{expected_y.size} cells, ascending x/y)",
+                ))
+        else:
+            half = grid.resolution / 2
+            aligned_x = np.allclose(
+                (ds_x - (grid.extent[0] + half)) / grid.resolution,
+                np.round((ds_x - (grid.extent[0] + half)) / grid.resolution),
+                rtol=0, atol=1e-6,
+            )
+            aligned_y = np.allclose(
+                (ds_y - (grid.extent[1] + half)) / grid.resolution,
+                np.round((ds_y - (grid.extent[1] + half)) / grid.resolution),
+                rtol=0, atol=1e-6,
+            )
+            if not (aligned_x and aligned_y):
+                findings.append(_error(
+                    "grid_lattice",
+                    f"{source}: buffered coordinates do not lie on grid '{grid.name}'",
+                ))
 
     time_name = next((n for n in TIME_NAMES if n in ds.coords), None)
     if time_name is None:
@@ -162,12 +214,19 @@ def _check_time_axis(source: str, times: np.ndarray, timeline: Timeline) -> list
 
 
 def verify_file(path: str | Path, grid: Grid, native_resolution: float | None = None,
-                timeline: Timeline | None = None) -> list[Finding]:
+                timeline: Timeline | None = None,
+                exact_extent: bool = True,
+                allow_upsampling: bool = False,
+                note_upsampling: bool = True) -> list[Finding]:
     path = Path(path)
     if not path.is_file():
         return [_error("file", f"{path}: not found")]
     with xr.open_dataset(path, decode_coords="all") as ds:
-        return check_dataset(ds, grid, native_resolution, source=str(path), timeline=timeline)
+        return check_dataset(
+            ds, grid, native_resolution, source=str(path), timeline=timeline,
+            exact_extent=exact_extent, allow_upsampling=allow_upsampling,
+            note_upsampling=note_upsampling,
+        )
 
 
 def load_dataset_configs(directory: str | Path = DATASET_CONFIG_DIR) -> list[Path]:
@@ -176,21 +235,75 @@ def load_dataset_configs(directory: str | Path = DATASET_CONFIG_DIR) -> list[Pat
 
 
 def verify_path(path: str | Path, grid: Grid, native_resolution: float,
-                dataset_name: str, timeline: Timeline | None = None) -> list[Finding]:
+                dataset_name: str, timeline: Timeline | None = None,
+                exact_extent: bool = True,
+                exclude: set[str] | None = None,
+                allow_upsampling: bool = False,
+                note_upsampling: bool = True) -> list[Finding]:
     """Verify one NetCDF file or every top-level NetCDF in an output directory."""
     path = Path(path)
     if path.is_dir():
-        files = sorted(path.glob("*.nc"))
+        excluded = {Path(item).name for item in (exclude or set())}
+        files = sorted(file for file in path.glob("*.nc") if file.name not in excluded)
         if not files:
             return [_warning("file", f"{dataset_name}: no NetCDF files found in {path}")]
         return [
             finding
             for file in files
-            for finding in verify_file(file, grid, native_resolution, timeline=timeline)
+            for finding in verify_file(
+                file, grid, native_resolution, timeline=timeline,
+                exact_extent=exact_extent, allow_upsampling=allow_upsampling,
+                note_upsampling=note_upsampling,
+            )
         ]
     if not path.is_file():
         return [_warning("file", f"{dataset_name}: output path {path} not present yet")]
-    return verify_file(path, grid, native_resolution, timeline=timeline)
+    return verify_file(
+        path, grid, native_resolution, timeline=timeline,
+        exact_extent=exact_extent, allow_upsampling=allow_upsampling,
+        note_upsampling=note_upsampling,
+    )
+
+
+def verify_tree(path: str | Path, grid: Grid) -> list[Finding]:
+    """Verify every spatial NetCDF under a directory against one exact grid."""
+    root = Path(path)
+    if not root.is_dir():
+        return [_error("file", f"{root}: directory not found")]
+    files = sorted(root.rglob("*.nc"))
+    findings: list[Finding] = []
+    upsampled: dict[float, int] = {}
+    if not files:
+        return [_warning("file", f"no NetCDF files found under {root}")]
+    for file in files:
+        with xr.open_dataset(file, decode_coords="all") as dataset:
+            try:
+                _spatial_axes(dataset)
+            except ValueError:
+                findings.append(_warning(
+                    "spatial", f"{file}: skipped non-spatial NetCDF"
+                ))
+                continue
+            native = dataset.attrs.get("native_resolution")
+            try:
+                native = float(native) if native is not None else None
+            except (TypeError, ValueError):
+                native = None
+            visualization_only = dataset.attrs.get("usage") == "visualization_only"
+            if visualization_only and native is not None and grid.resolution < native:
+                upsampled[native] = upsampled.get(native, 0) + 1
+            findings.extend(check_dataset(
+                dataset, grid, native_resolution=native, source=str(file),
+                allow_upsampling=visualization_only, note_upsampling=False,
+            ))
+    if upsampled:
+        details = ", ".join(f"{count} from native {native:g}" for native, count in sorted(upsampled.items()))
+        findings.append(_warning(
+            "upsampling",
+            f"{root}: {sum(upsampled.values())} visualization-only raster(s) upsampled ({details}); "
+            "not usable for statistics or models",
+        ))
+    return findings
 
 
 def check_dataset_config(path: str | Path) -> list[Finding]:
@@ -208,7 +321,9 @@ def check_dataset_config(path: str | Path) -> list[Finding]:
         return [_error("dataset_config", f"{name}: missing or invalid field 'grid'")]
     if not isinstance(source, dict):
         return [_error("dataset_config", f"{name}: missing field 'source.native_resolution'")]
-    if source.get("native_resolution") is None:
+    if source.get("native_resolution") is None and not (
+        data.get("static") is True and source.get("kind") == "local"
+    ):
         return [_error("dataset_config", f"{name}: missing field 'source.native_resolution'")]
     if not isinstance(output, dict):
         return [_error("dataset_config", f"{name}: missing field 'output.dir'")]
@@ -216,8 +331,9 @@ def check_dataset_config(path: str | Path) -> list[Finding]:
     if not isinstance(output_dir, str) or not output_dir:
         return [_error("dataset_config", f"{name}: missing or invalid field 'output.dir'")]
 
+    grid = load_grid(grid_name)
     try:
-        native_resolution = float(source["native_resolution"])
+        native_resolution = float(source.get("native_resolution", grid.resolution))
     except (TypeError, ValueError):
         return [_error("dataset_config", f"{name}: source.native_resolution must be numeric")]
     if native_resolution <= 0:
@@ -230,8 +346,21 @@ def check_dataset_config(path: str | Path) -> list[Finding]:
     if timeline_findings:
         return timeline_findings
 
-    grid = load_grid(grid_name)
-    return verify_path(output_dir, grid, native_resolution, str(name), timeline=timeline)
+    visualization_only = bool(output.get("visualization_only", False))
+    findings = verify_path(
+        output_dir, grid, native_resolution, str(name), timeline=timeline,
+        exact_extent=data.get("grid_extent") != "buffer",
+        exclude=set(output.get("non_spatial", [])),
+        allow_upsampling=visualization_only,
+        note_upsampling=not visualization_only,
+    )
+    if visualization_only and native_resolution > grid.resolution:
+        findings.append(_warning(
+            "upsampling",
+            f"{name}: raster products are upsampled from native {native_resolution:g} to "
+            f"{grid.resolution:g}; display only, not usable for statistics or models",
+        ))
+    return findings
 
 
 def check_project(
@@ -311,10 +440,23 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--json", help="write the findings to this path")
     parser.add_argument("--strict", action="store_true", help="treat warnings as failures")
+    parser.add_argument(
+        "--scan-derived",
+        nargs="?",
+        const="data/derived",
+        metavar="DIR",
+        help="recursively verify spatial NetCDF under DIR against --grid",
+    )
     args = parser.parse_args(argv)
 
     findings: list[Finding] = []
-    if args.files:
+    if args.scan_derived is not None:
+        if args.files or args.dataset_configs or args.project:
+            parser.error("--scan-derived cannot be combined with files, --dataset-config, or --project")
+        if not args.grid:
+            parser.error("--grid is required with --scan-derived")
+        findings = verify_tree(args.scan_derived, load_grid(args.grid))
+    elif args.files:
         if args.dataset_configs:
             parser.error("--dataset-config cannot be combined with NetCDF files")
         if not args.grid:

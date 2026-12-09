@@ -49,8 +49,10 @@ Copy `examples/config/project.yaml` as a starting point.
 name: utm28_30m
 crs: EPSG:32628
 resolution: 30
-resolution_policy: native_or_grid
+resolution_policy: grid_only
 align: upper-left
+# Optional fixed pixel-edge bounds in the grid CRS.
+extent: {west: 500000, south: 1000000, east: 501200, north: 1001200}
 ```
 
 | Key | Required | Values | Notes |
@@ -58,12 +60,22 @@ align: upper-left
 | `name` | yes | string | Recorded in `run_metadata.json`. Match the file stem so `grid: <name>` finds it. |
 | `crs` | yes | `EPSG:<code>`, integer code, or WKT | `EPSG:` strings become integer codes for the backend; anything else passes through. |
 | `resolution` | yes | positive number | Pixel size in CRS units. |
-| `resolution_policy` | yes | `native_or_grid` | Effective pixel size is `max(resolution, source.native_resolution)`. Pixels never get smaller than the source's native size. |
+| `resolution_policy` | yes | `native_or_grid`, `grid_only` | `native_or_grid` uses `max(resolution, source.native_resolution)`; `grid_only` always emits the configured pixel size. |
 | `align` | yes | `upper-left`, `upper-right`, `lower-left`, `lower-right` | Passed to `resample_spatial`. |
+| `extent` | no | west/south/east/north | Fixed pixel-edge bounds in CRS units; requires `grid_only`. Outputs are reindexed to the same ascending x/y centres and dimensions; values outside source coverage remain nodata. |
 
 Grids are looked up by name in `config/grids/`. Set `SOBERANA_TOOLKIT_GRIDS` to use another
 directory, or pass a path ending in `.yaml`/`.yml` to `load_grid` directly. The SHA-256 of the
 grid file is written into `run_metadata.json`, so any change to it shows up in provenance.
+When `extent` is set, verification checks CRS, pixel size, coordinates, axis order, and dimensions
+against that exact lattice. Use `grid_extent: buffer` only for larger routing inputs; those must
+share the pixel lattice but intentionally have a different extent.
+
+A raster finer than `source.native_resolution` is upsampled. That is valid for display and never
+for statistics, models, or calibration. Declare such a dataset `output.visualization_only: true` to
+turn the finding into a warning; without it, verification errors. `--scan-derived` reads the
+per-file `usage` and `native_resolution` attributes, so unregistered upsampled rasters are caught
+too. Downsampling a finer source is always allowed.
 
 ## Dataset file
 
@@ -76,6 +88,7 @@ The complete key set for the Sentinel-2 pipeline. Keys marked *verify* are also 
 |-----|----------|-------|
 | `name` | yes | Batch job title and metadata name. The verifier falls back to the file stem. |
 | `grid` | yes (*verify*) | Name of a grid in `config/grids/`. |
+| `grid_extent` | no | Set to `buffer` for intentionally larger routing inputs; verification checks their pixel lattice without requiring the AOI extent. |
 | `timeline` | yes (*verify*) | Name of a timeline in `config/timelines/`. `processing.temporal.aggregate.period` must equal the timeline's period. |
 | `source` | yes | See below. |
 | `aoi.geojson` | yes | Path to a GeoJSON geometry. It is used for `spatial_extent` and, optionally, clipping. |
@@ -110,7 +123,7 @@ building the composite from reflectance pixels that were already mixed by resamp
 | `time_start` | yes | | ISO date. |
 | `time_end` | yes | | ISO date, **inclusive**. The pipeline adds one day for openEO's exclusive end. |
 | `roles` | yes | | Mapping from formula name to collection band, e.g. `red: B04`. Only these bands and `SCL` are loaded. |
-| `native_resolution` | *verify* | | Source pixel size in grid units. The verifier needs it to apply `resolution_policy`. |
+| `native_resolution` | *verify* | | Source pixel size in the grid CRS units (metres for a projected grid). The verifier needs it to apply `resolution_policy` and to reject upsampling. |
 | `scale` | no | `1.0` | Multiplies spectral bands before masking. Use `0.0001` to get L2A reflectance. `SCL` is never scaled. |
 | `max_cloud_cover` | no | none | Scene-level cloud cover filter, in percent. |
 | `backend_url` | no | `openeo.dataspace.copernicus.eu` | |
@@ -275,6 +288,8 @@ feed the same comparisons.
 | `job_options` | no | | Passed to `create_job`, e.g. executor memory. |
 | `n_valid` | no | `true` | Only meaningful with a temporal aggregate. |
 | `descriptions` | no | | `{band: text}`. Overrides index descriptions and the defaults for the count bands. |
+| `visualization_only` | no | `false` | For the climate extractor: accept a grid finer than `source.native_resolution` as a display layer. Such rasters are tagged `usage: visualization_only` and the verifier reports them as warnings, never as analysis input. |
+| `non_spatial` | no | | NetCDF files in this directory that have no x/y grid, such as AOI summaries. Excluded from dataset verification. |
 
 ## What a run writes
 
