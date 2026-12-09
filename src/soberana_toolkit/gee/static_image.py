@@ -17,6 +17,7 @@ from soberana_toolkit.grid import geojson_bbox, load_grid, load_raster_lattice, 
 from soberana_toolkit.openeo.s2_l2a_processing import get_aoi
 
 RESAMPLING = {"near", "bilinear", "bicubic"}
+SLOPE_METHODS = {"horn", "zevenbergen_thorne"}
 NODATA = -9999.0
 
 
@@ -50,6 +51,25 @@ def load_config(path: Path) -> dict:
     resampling = str((data.get("processing") or {}).get("resample", "near"))
     if resampling not in RESAMPLING:
         raise ValueError(f"{path}: processing.resample must be one of {sorted(RESAMPLING)}")
+    terrain = (data.get("processing") or {}).get("terrain") or {}
+    slope = terrain.get("slope")
+    slope_method = None
+    slope_variable = None
+    if slope is not None:
+        if not isinstance(slope, dict):
+            raise TypeError(f"{path}: processing.terrain.slope must be a mapping")
+        slope_method = str(slope.get("method", "horn"))
+        if slope_method not in SLOPE_METHODS:
+            raise ValueError(
+                f"{path}: processing.terrain.slope.method must be one of "
+                f"{sorted(SLOPE_METHODS)}"
+            )
+        slope_variable = str(output.get("slope_variable", "slope_deg"))
+        if slope_variable in {variable, valid_mask}:
+            raise ValueError(
+                f"{path}: output.slope_variable must differ from output.variable "
+                "and output.valid_mask"
+            )
     masked_values = source.get("masked_values") or []
     if not isinstance(masked_values, list):
         raise TypeError(f"{path}: source.masked_values must be a list")
@@ -81,6 +101,8 @@ def load_config(path: Path) -> dict:
         "resampling": resampling,
         "reference_grid": (data.get("processing") or {}).get("reference_grid"),
         "reference_variable": (data.get("processing") or {}).get("reference_variable"),
+        "slope_method": slope_method,
+        "slope_variable": slope_variable,
         "variable": variable,
         "valid_mask": valid_mask,
         "output_dir": str(output["dir"]),
@@ -146,37 +168,97 @@ def assemble(
     y: np.ndarray,
     crs: str,
 ) -> xr.Dataset:
+    variables = {
+        cfg["variable"]: (("y", "x"), elevation.astype("float32"), {
+            "long_name": cfg["variable"],
+            "units": cfg["units"],
+            "description": cfg["description"],
+            "source_band": cfg["band"],
+        }),
+        cfg["valid_mask"]: (("y", "x"), valid.astype("uint8"), {
+            "long_name": "valid source pixels",
+            "units": "1",
+            "legend": "0=invalid;1=valid",
+            "description": (
+                "One where the Earth Engine source mask is valid and no configured "
+                "masked sentinel value was present."
+            ),
+        }),
+    }
+    if cfg.get("slope_method"):
+        slope = _slope(elevation, valid, x, y, cfg["slope_method"])
+        variables[cfg["slope_variable"]] = (("y", "x"), slope.astype("float32"), {
+            "long_name": "terrain slope",
+            "units": "degrees",
+            "description": (
+                f"Slope in degrees from horizontal, derived from {cfg['variable']} "
+                f"on the projected output grid using the {cfg['slope_method']} method. "
+                "Pixels touching invalid elevation cells or the raster edge are nodata."
+            ),
+            "method": cfg["slope_method"],
+        })
+    attrs = {
+        "source": cfg["asset_id"],
+        "source_window": cfg["source_window"],
+        "acquisition_date": cfg["acquisition_date"],
+        "native_resolution": cfg["native_resolution"],
+        "provider": cfg["provider"] or "",
+        "citation": cfg["citation"] or "",
+        "license": cfg["license"] or "",
+        "resampling": cfg["resampling"],
+        "masked_values": json.dumps(cfg["masked_values"]),
+    }
+    if cfg.get("slope_method"):
+        attrs["slope_method"] = cfg["slope_method"]
     return xr.Dataset(
-        {
-            cfg["variable"]: (("y", "x"), elevation.astype("float32"), {
-                "long_name": cfg["variable"],
-                "units": cfg["units"],
-                "description": cfg["description"],
-                "source_band": cfg["band"],
-            }),
-            cfg["valid_mask"]: (("y", "x"), valid.astype("uint8"), {
-                "long_name": "valid source pixels",
-                "units": "1",
-                "legend": "0=invalid;1=valid",
-                "description": (
-                    "One where the Earth Engine source mask is valid and no configured "
-                    "masked sentinel value was present."
-                ),
-            }),
-        },
-        coords={"y": y, "x": x},
-        attrs={
-            "source": cfg["asset_id"],
-            "source_window": cfg["source_window"],
-            "acquisition_date": cfg["acquisition_date"],
-            "native_resolution": cfg["native_resolution"],
-            "provider": cfg["provider"] or "",
-            "citation": cfg["citation"] or "",
-            "license": cfg["license"] or "",
-            "resampling": cfg["resampling"],
-            "masked_values": json.dumps(cfg["masked_values"]),
-        },
+        variables, coords={"y": y, "x": x}, attrs=attrs
     ).rio.write_crs(crs, grid_mapping_name="crs")
+
+
+def _slope(
+    elevation: np.ndarray,
+    valid: np.ndarray,
+    x: np.ndarray,
+    y: np.ndarray,
+    method: str,
+) -> np.ndarray:
+    """Horn or Zevenbergen-Thorne slope in degrees; require a complete 3x3 neighbourhood."""
+    z = np.asarray(elevation, dtype=float)
+    if z.ndim != 2 or min(z.shape) < 3:
+        raise ValueError("slope needs at least a 3x3 elevation raster")
+    if len(x) != z.shape[1] or len(y) != z.shape[0]:
+        raise ValueError("slope coordinates do not match the elevation raster")
+    dx = float(np.median(np.abs(np.diff(x))))
+    dy = float(np.median(np.abs(np.diff(y))))
+    if dx <= 0 or dy <= 0:
+        raise ValueError("slope coordinates must have non-zero spacing")
+
+    good = np.asarray(valid, dtype=bool).copy()
+    if good.shape != z.shape:
+        raise ValueError("validity mask does not match the elevation raster")
+    good &= np.isfinite(z)
+    windows = [z[:-2, :-2], z[:-2, 1:-1], z[:-2, 2:],
+               z[1:-1, :-2], z[1:-1, 1:-1], z[1:-1, 2:],
+               z[2:, :-2], z[2:, 1:-1], z[2:, 2:]]
+    masks = [good[:-2, :-2], good[:-2, 1:-1], good[:-2, 2:],
+             good[1:-1, :-2], good[1:-1, 1:-1], good[1:-1, 2:],
+             good[2:, :-2], good[2:, 1:-1], good[2:, 2:]]
+    complete = np.logical_and.reduce(masks)
+
+    if method == "horn":
+        gx = (windows[2] + 2 * windows[5] + windows[8]
+              - windows[0] - 2 * windows[3] - windows[6]) / (8 * dx)
+        gy = (windows[0] + 2 * windows[1] + windows[2]
+              - windows[6] - 2 * windows[7] - windows[8]) / (8 * dy)
+    elif method == "zevenbergen_thorne":
+        gx = (windows[5] - windows[3]) / (2 * dx)
+        gy = (windows[1] - windows[7]) / (2 * dy)
+    else:
+        raise ValueError(f"unknown slope method: {method}")
+
+    result = np.full(z.shape, np.nan, dtype=float)
+    result[1:-1, 1:-1][complete] = np.degrees(np.arctan(np.hypot(gx, gy)[complete]))
+    return result
 
 
 def _reference_grid(path: str, variable: str | None, grid, native_resolution: float):
@@ -224,6 +306,9 @@ def _write_metadata(cfg: dict, grid, aoi_path: str | None, output: Path) -> Path
         "output": str(output),
         "generated_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
+    if cfg.get("slope_method"):
+        metadata["variables"].append(cfg["slope_variable"])
+        metadata["slope_method"] = cfg["slope_method"]
     path = output.parent / "run_metadata.json"
     path.write_text(json.dumps(metadata, indent=2) + "\n")
     return path
