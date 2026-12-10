@@ -46,6 +46,37 @@ The path above is the project example for the 2020 reference year; substitute th
 project's dated label raster. The toolkit does not resample or align labels silently. Coordinates
 must match the feature stack exactly when building a training table.
 
+## Abdikerimova 2026 spectral proxy rules
+
+`abdikerimova2026_spectral_classes()` applies the paper's deterministic three-class rules to
+aligned NDVI, BSI, and NDMI arrays. The paper was published 2026-02-02 in *IEEE Access* (DOI
+10.1109/ACCESS.2026.3659988). Its source labels were generated from Sentinel-2 summer composites
+for 2020-2025; the rules are proxy classes, not measured soil EC/ECe.
+
+| Class code | Conditions |
+|---:|---|
+| 1 NORMA | NDVI >= 0.30, BSI < 0, NDMI >= -0.05 |
+| 2 SALINE | NDVI < 0.15, BSI > 0.20, NDMI < -0.10 |
+| 3 SAND | NDVI < 0.15, 0 <= BSI <= 0.20, NDMI < 0 |
+| 0 unknown/nodata | no rule matches, or any index is non-finite |
+
+The paper describes SAND as "very low NDVI" but gives no separate numeric cutoff; the function
+uses NDVI < 0.15, the low-NDVI boundary it states for the combined SALINE/SAND region. This is
+an explicit operational interpretation. The rules are mutually exclusive through their BSI
+ranges, but intentionally leave intermediate/ambiguous pixels unclassified.
+
+```python
+from soberana_toolkit.classification.spectral_rules import abdikerimova2026_spectral_classes
+
+classes = abdikerimova2026_spectral_classes(ndvi, bsi, ndmi)
+```
+
+The returned `class` DataArray carries `1=NORMA;2=SALINE;3=SAND` as a legend, so a NetCDF
+containing it can be offered as a categorical source by the toolkit browser. The function emits
+hard rule labels only: it does not fit a model or return probabilities. A consumer may apply it
+to monthly composites dated 2016-01 through 2025-12, but that is a monthly adaptation; the paper's
+label-generation composites cover summers 2020-2025.
+
 ## Causal trailing-window features
 
 `trailing_features()` accepts a monthly `t, y, x` DataArray and returns one variable per statistic.
