@@ -17,6 +17,7 @@ class ClassDefinition:
     code: int
     key: str
     label: str
+    label_en: str
     description: str = ""
 
 
@@ -31,6 +32,10 @@ class Taxonomy:
 
     def labels(self) -> dict[int, str]:
         return {item.code: item.label for item in self.classes}
+
+    def bilingual_labels(self) -> dict[int, str]:
+        """``French (English)``, matching the GeoSenegal source legends."""
+        return {item.code: f"{item.label} ({item.label_en})" for item in self.classes}
 
     def code(self, key: str) -> int:
         for item in self.classes:
@@ -55,12 +60,14 @@ class Taxonomy:
 TAXONOMY_V1 = Taxonomy(
     version="v1",
     classes=(
-        ClassDefinition(1, "savanna", "Savane", "Savanna and wooded grassland"),
-        ClassDefinition(2, "rainfed_cropland", "Culture pluviale", "Rain-fed cropland"),
-        ClassDefinition(3, "mudflat", "Vasière", "Tidal mudflat"),
-        ClassDefinition(4, "salt_flat", "Tanne", "Salt flat"),
-        ClassDefinition(5, "watercourse", "Cours d'eau", "Watercourse"),
-        ClassDefinition(6, "settlement", "Localité", "Settlement"),
+        ClassDefinition(1, "savanna", "Savane", "savanna", "Savanna and wooded grassland"),
+        ClassDefinition(
+            2, "rainfed_cropland", "Culture pluviale", "rain-fed cropland", "Rain-fed cropland"
+        ),
+        ClassDefinition(3, "mudflat", "Vasière", "mudflat", "Tidal mudflat"),
+        ClassDefinition(4, "salt_flat", "Tanne", "salt flat", "Salt flat"),
+        ClassDefinition(5, "watercourse", "Cours d'eau", "watercourse", "Watercourse"),
+        ClassDefinition(6, "settlement", "Localité", "settlement", "Settlement"),
     ),
     mappings={
         # Géo Sénégal ND-28-II, 12-class legend. Forest (2), mangrove (5),

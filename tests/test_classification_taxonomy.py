@@ -23,6 +23,7 @@ def test_map_codes_excludes_nan_fractional_and_unknown_codes():
 def test_taxonomy_exposes_codes_and_labels():
     assert TAXONOMY_V1.code("salt_flat") == 4
     assert TAXONOMY_V1.labels()[6] == "Localité"
+    assert TAXONOMY_V1.bilingual_labels()[3] == "Vasière (mudflat)"
     assert TAXONOMY_V1.codes() == (1, 2, 3, 4, 5, 6)
     with pytest.raises(KeyError):
         TAXONOMY_V1.code("mangrove")
