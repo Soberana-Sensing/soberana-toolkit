@@ -72,4 +72,14 @@ Conventions:
 - [`docs/configuration.md`](docs/configuration.md): every grid and dataset key.
 - [`docs/s2-l2a-pipeline.md`](docs/s2-l2a-pipeline.md): the Sentinel-2 graph, processing order,
   and `run_metadata.json`.
+- [`docs/products-and-mathematics.md`](docs/products-and-mathematics.md): product inventory and
+  formulas across raster, terrain, classification and analysis components.
+- [`docs/using-in-projects.md`](docs/using-in-projects.md): installation and run commands from a
+  consuming project root.
+- Product-specific guides: [`terrain.md`](docs/terrain.md),
+  [`s1-grd-pipeline.md`](docs/s1-grd-pipeline.md), [`earth-engine.md`](docs/earth-engine.md),
+  [`geosenegal.md`](docs/geosenegal.md), [`classification.md`](docs/classification.md),
+  [`pricos.md`](docs/pricos.md), [`wetness.md`](docs/wetness.md),
+  [`phenology.md`](docs/phenology.md), [`browser-analysis.md`](docs/browser-analysis.md),
+  [`clustering.md`](docs/clustering.md), and [`risk-map.md`](docs/risk-map.md).
 - [`examples/`](examples/): a minimal consuming project, kept working by tests.

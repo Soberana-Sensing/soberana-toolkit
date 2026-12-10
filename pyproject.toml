@@ -35,6 +35,9 @@ phenology = [
     "statsmodels>=0.14",
     "pandas>=2",
 ]
+classification = [
+    "scikit-learn>=1.4",
+]
 serve = [
     "plotly>=5.20",
     "scikit-learn>=1.4",

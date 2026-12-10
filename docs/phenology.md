@@ -13,7 +13,8 @@ Any continuous index works (NDVI, EVI, NDMI, a moisture series). The examples us
 ## Input requirements
 
 - One `DataArray` with a datetime dimension, by default `t`, plus one or more spatial dimensions.
-  NetCDF products written by the toolkit satisfy this.
+  Timestamps must be finite and strictly increasing. NetCDF products written by the toolkit
+  satisfy this.
 - A series that covers roughly one seasonal cycle per pixel. The metrics find one peak and one
   trough; a multi-year file without splitting by year will mix seasons. Split by year first, as
   the PRICOS recipe does.
@@ -76,10 +77,59 @@ day-of-year values.
 | `eos_values`, `eos_times` | end of season value and day of year | index / doy |
 | `los_values` | length of season | days |
 | `roi_values`, `rod_values` | rate of increase and decrease | index/day |
-| `lios_values`, `sios_values` | long and short integral of season | index·day |
-| `liot_values`, `siot_values` | long and short integral of the total series | index·day |
+| `lios_values`, `sios_values` | long and short integral of season | input units × day |
+| `liot_values`, `siot_values` | long and short integral of the total series | input units × day |
 
 Times are float32 so all-NaN pixels can carry NaN.
+
+## What the metrics calculate
+
+After interpolation and smoothing, **POS** is the maximum value and day of year; **VOS** is the
+minimum value and day. **BSE** is the mean of the minimum values on the rising and falling sides of
+the selected peak time. **MOS** averages each side's values at least 80% of that side's maximum.
+The selected peak (`pos` or `mos`) minus selected base (`bse` or `vos`) is the amplitude:
+
+```text
+AOS = selected_peak_value - selected_base_value
+```
+
+SOS and EOS are selected on the rising/falling sides according to `method`:
+
+| Method | Selection rule |
+|---|---|
+| `first_of_slope` | lowest-value sample on the positive rising slope for SOS; lowest-value sample on the negative falling slope for EOS |
+| `median_of_slope` | sample nearest the median vegetation value on the positive/negative slope |
+| `seasonal_amplitude` | slope sample nearest `base + factor * AOS` |
+| `absolute_value` | slope sample nearest configured `abs_value` |
+| `relative_amplitude` | slope sample nearest the configured relative-amplitude level |
+| `stl_trend` | season boundary from the STL trend component |
+
+The implementation follows the vendored PhenoloPy/TIMESAT 3.3 routines; the slope-family methods
+are not interchangeable. `factor` changes the amplitude threshold, and the seasonal-amplitude
+calculation uses the two-sided base threshold in this adapter. LOS is EOS minus SOS, with a
+year-wrap correction for a season crossing the year boundary.
+
+Rates are endpoint slopes:
+
+```text
+ROI = (POS_value - SOS_value) / (POS_DOY - SOS_DOY)
+ROD = abs((EOS_value - POS_value) / (EOS_DOY - POS_DOY))
+```
+
+All four integrals now use actual elapsed calendar days. For consecutive samples `i` and `i+1`:
+
+```text
+AUC = sum_i 0.5 * (y_i + y_(i+1)) * (date_(i+1) - date_i in days)
+```
+
+An interval contributes only when both endpoint values are finite; gaps are not bridged. Seasonal
+integrals set samples outside SOS–EOS to zero. Short integrals subtract the baseline area using the
+same finite intervals as the vegetation curve. Outputs carry units of input-index units × day
+(`index day` when the source has no units attribute).
+
+For example, a constant NDVI of 0.5 at monthly timestamps from 2019-01-01 through 2019-12-01 has a
+total integral of `0.5 * 334 = 167 index-days`. Using a fixed `dx=1` would instead give 5.5
+index-sample-steps, underweighting monthly observations by roughly the number of days in a month.
 
 ## Command line
 

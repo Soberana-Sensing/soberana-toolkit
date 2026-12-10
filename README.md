@@ -70,11 +70,15 @@ python -m pip install -e /path/to/soberana-toolkit            # core
 python -m pip install -e "/path/to/soberana-toolkit[serve]"   # + the browser
 python -m pip install -e "/path/to/soberana-toolkit[hydrology]" # + HAND processing
 python -m pip install -e "/path/to/soberana-toolkit[phenology]" # + phenology metrics
+python -m pip install -e "/path/to/soberana-toolkit[gee]"     # + Google Earth Engine API
+python -m pip install -e "/path/to/soberana-toolkit[geosenegal]" # + shapefile helpers
+python -m pip install -e "/path/to/soberana-toolkit[classification]" # + classifier
 ```
 
 Python 3.10 or later. Core dependencies are openEO, xarray, rioxarray, netCDF4, pyproj, NumPy,
-and PyYAML. The `serve` extra adds Streamlit and Plotly; `hydrology` adds PyFlwDir; `phenology`
-adds SciPy, statsmodels and pandas.
+and PyYAML. The `gee` extra adds Earth Engine; `serve` adds Streamlit, Plotly and scikit-learn;
+`classification` adds scikit-learn; `hydrology` adds PyFlwDir; `phenology` adds SciPy, statsmodels
+and pandas; `geosenegal` adds GeoPandas and Pyogrio.
 
 ## HAND from a DEM
 
@@ -217,22 +221,52 @@ Downsampling a finer source is always allowed. `soberana_toolkit.verify` checks 
 
 ## Land-cover classification
 
-`soberana_toolkit.classification` holds the reusable classification pieces. `taxonomy` defines a
-canonical class set and maps a source legend onto it; unmapped source classes become 0 and are
-excluded from training and scoring. `compare` scores two categorical rasters with a confusion
-matrix, overall accuracy, Cohen's kappa, per-class precision/recall/F1/IoU, and macro F1:
+`soberana_toolkit.classification` holds reusable taxonomy, label, feature-window, fitting,
+prediction-matrix, model-artifact, and comparison helpers. `taxonomy` maps source legends onto a
+canonical class set; `features` builds causal trailing-window statistics; `model` assembles training
+tables and spatial-block cross-validation; `compare` computes confusion metrics.
 
 ```python
-from soberana_toolkit.classification.compare import compare_categorical
-from soberana_toolkit.classification.taxonomy import TAXONOMY_V1
+from soberana_toolkit.classification.features import WindowSpec, trailing_features
 
-mapped = TAXONOMY_V1.map_codes(reference.values, "geosenegal_occsol")
-score = compare_categorical(mapped, prediction)
-print(score.accuracy, score.macro_f1)
+features = trailing_features(
+    ndvi,
+    WindowSpec(months=24, min_months=6, statistics=("mean", "min", "max")),
+)
 ```
 
-The comparison is diagnostic, not a validation protocol. Spatially autocorrelated reference labels
-inflate agreement, so accuracy claims need spatial block cross-validation and an independent sample.
+Code 0 is nodata/unmapped and excluded. Comparison metrics are diagnostic, not a validation
+protocol. Spatially autocorrelated reference labels inflate agreement, so accuracy claims need
+spatial-block evaluation and an independent sample. The consumer project owns label selection,
+features, model validation, prediction rasters, and their provenance. See
+[`docs/classification.md`](docs/classification.md) and
+[`docs/products-and-mathematics.md`](docs/products-and-mathematics.md).
+
+## Product and project guides
+
+| Need | Guide |
+|---|---|
+| Install and run toolkit components in another project | [Running in projects](docs/using-in-projects.md) |
+| Browse each product, outputs, and calculations | [Products and mathematics](docs/products-and-mathematics.md) |
+| Grid, timeline, project manifest, dataset YAML | [Configuration reference](docs/configuration.md) |
+| Sentinel-2 | [S2 pipeline](docs/s2-l2a-pipeline.md) |
+| Sentinel-1 | [S1 GRD pipeline](docs/s1-grd-pipeline.md) |
+| Slope and HAND | [Terrain derivatives](docs/terrain.md) |
+| Earth Engine, Dynamic World, static images, climate | [Earth Engine products](docs/earth-engine.md) |
+| GeoSenegal archive and polygon rasterisation | [GeoSenegal](docs/geosenegal.md) |
+| Land-cover classification helpers | [Classification](docs/classification.md) |
+| PRICOS paddy index | [PRICOS](docs/pricos.md) |
+| SCL water frequency | [Wetness](docs/wetness.md) |
+| Phenology | [Phenology](docs/phenology.md) |
+| Browser statistics and lag analysis | [Browser analysis](docs/browser-analysis.md) |
+| Raster K-means | [Clustering](docs/clustering.md) |
+| Exploratory weighted risk map | [Risk maps](docs/risk-map.md) |
+
+Components with a command-line interface include configured openEO/GEE pipelines, HAND,
+phenology, PRICOS, wetness, and verification. GeoSenegal rasterisation and land-cover prediction
+are project-orchestrated uses of library functions; K-means and risk maps currently run in the
+browser and do not write analytical rasters. The [project guide](docs/using-in-projects.md)
+distinguishes these entry points and shows the commands.
 
 ## Running the Sentinel-2 pipeline
 
