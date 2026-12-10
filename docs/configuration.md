@@ -1,6 +1,6 @@
 # Configuration reference
 
-A consuming project describes its work in two kinds of YAML file:
+A consuming project describes its work in four kinds of YAML files:
 
 | File | Read by | Purpose |
 |------|---------|---------|
@@ -77,12 +77,14 @@ turn the finding into a warning; without it, verification errors. `--scan-derive
 per-file `usage` and `native_resolution` attributes, so unregistered upsampled rasters are caught
 too. Downsampling a finer source is always allowed.
 
-## Dataset file
+## Sentinel-2 dataset file
 
 The key set in this section is for the Sentinel-2 pipeline. Sentinel-1, terrain and Earth Engine
 modules use the same project-owned `config/datasets/` directory but have their own source schemas;
 see [Running in projects](using-in-projects.md) and [Earth Engine products](earth-engine.md).
-Keys marked *verify* are also read by `python -m soberana_toolkit.verify`.
+The order and semantics of Sentinel-2 processing are documented in the
+[S2 pipeline guide](s2-l2a-pipeline.md#processing-order). Keys marked *verify* are also read by
+`python -m soberana_toolkit.verify`.
 
 ### Top level
 
@@ -98,24 +100,6 @@ Keys marked *verify* are also read by `python -m soberana_toolkit.verify`.
 | `indices` | no | Named formulas computed from `source.roles`. |
 | `scl_classes` | no | Per-observation SCL class indicators, aggregated into fractions. |
 | `output` | yes | Output bands, directory, and format. |
-
-### Processing order
-
-```text
-load bands + SCL -> scale -> build dilated SCL mask -> index formulas at native band resolution
--> temporal aggregation -> gap fill -> reproject to the grid -> AOI clip -> spatial window
-```
-
-Indices run per observation, before compositing, on the native lattice of the bands in each
-formula. When a formula mixes band resolutions, every operand is resampled to the coarsest band
-in that formula with `average`; nothing is upsampled to invent detail. For example, NDVI from
-B04 and B08 stays at 10 m, while NDMI from B08 (10 m) and B11 (20 m) is computed at 20 m.
-Native pixel sizes come from the collection metadata (`gsd`); `source.native_resolution` is the
-fallback when the backend does not publish them.
-
-Only the temporal composite is reprojected to the grid. This keeps cloud masking and index
-arithmetic ahead of compositing, the order used in Sentinel-2 compositing practice, and avoids
-building the composite from reflectance pixels that were already mixed by resampling.
 
 ### `source`
 
