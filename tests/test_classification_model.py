@@ -5,6 +5,9 @@ from soberana_toolkit.classification.model import (
     TrainingTable,
     build_training_table,
     cross_validate_spatial,
+    load_model,
+    prediction_matrix,
+    save_model,
     spatial_folds,
 )
 
@@ -56,6 +59,31 @@ def test_spatial_folds_keep_blocks_together():
     for block in range(4):
         values = folds[block * 4 : block * 4 + 4]
         assert len(set(values.tolist())) == 1
+
+
+def test_prediction_matrix_flattens_one_month():
+    times = np.array(["2020-01-01", "2020-02-01"], dtype="datetime64[D]")
+    features = xr.Dataset(
+        {"a": (("t", "y", "x"), np.arange(8, dtype="float32").reshape(2, 2, 2))},
+        coords={"t": times, "y": [10.0, 20.0], "x": [30.0, 40.0]},
+    )
+
+    values, names, shape = prediction_matrix(features, "2020-02-01")
+
+    assert names == ("a",)
+    assert shape == (2, 2)
+    np.testing.assert_array_equal(values[:, 0], [4, 5, 6, 7])
+
+
+def test_model_artifact_round_trips(tmp_path):
+    model = [1, 2, 3]
+    path = tmp_path / "model.joblib"
+
+    save_model(model, path, {"taxonomy": "v1"})
+
+    loaded, metadata = load_model(path)
+    assert loaded == model
+    assert metadata == {"taxonomy": "v1"}
 
 
 def test_cross_validation_learns_a_separable_problem():

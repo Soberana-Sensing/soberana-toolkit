@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from typing import Any
 
+import joblib
 import numpy as np
 import xarray as xr
 from sklearn.ensemble import HistGradientBoostingClassifier
@@ -143,6 +144,41 @@ def spatial_folds(
     fold_of_block[order] = np.arange(unique.size) % n_splits
     lookup = dict(zip(unique.tolist(), fold_of_block.tolist(), strict=True))
     return np.array([lookup[int(value)] for value in block_ids], dtype=np.int8)
+
+
+def prediction_matrix(
+    features: xr.Dataset,
+    month: np.datetime64 | str,
+) -> tuple[np.ndarray, tuple[str, ...], tuple[int, int]]:
+    """Flatten one month of a feature stack into a pixel matrix."""
+    names = tuple(
+        name for name, value in features.data_vars.items() if value.dims == ("t", "y", "x")
+    )
+    if not names:
+        raise ValueError("features contain no t/y/x variables")
+    times = np.asarray(features["t"].values)
+    selected = np.flatnonzero(times == np.datetime64(month))
+    if selected.size != 1:
+        raise ValueError(f"month {month} appears {selected.size} times in features")
+    index = int(selected[0])
+    columns = [
+        np.asarray(features[name].values[index], dtype=np.float32).reshape(-1)
+        for name in names
+    ]
+    shape = (features.sizes["y"], features.sizes["x"])
+    return np.column_stack(columns), names, shape
+
+
+def save_model(model, path, metadata: dict[str, Any]) -> None:
+    """Persist a fitted model and its metadata in one file."""
+    joblib.dump({"model": model, "metadata": metadata}, path)
+
+
+def load_model(path) -> tuple[Any, dict[str, Any]]:
+    payload = joblib.load(path)
+    if "model" not in payload or "metadata" not in payload:
+        raise ValueError(f"{path}: not a model artifact")
+    return payload["model"], payload["metadata"]
 
 
 def new_classifier(**overrides: Any) -> HistGradientBoostingClassifier:
