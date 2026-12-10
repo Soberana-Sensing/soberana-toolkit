@@ -8,6 +8,7 @@ pytest.importorskip("statsmodels")
 
 import pandas as pd
 
+from soberana_toolkit.analysis._phenolopy import _trapezoid_elapsed_days, get_sios
 from soberana_toolkit.analysis.phenology import annual_phenometrics, num_seasons, phenometrics
 
 
@@ -71,6 +72,52 @@ def test_gappy_series_does_not_raise_and_keeps_crs():
     assert str(out.rio.crs) == "EPSG:32628"
 
 
+def test_phenology_integrals_use_elapsed_calendar_days():
+    times = _monthly(2019)
+    values = np.full((12, 1, 1), 0.5)
+    out = phenometrics(
+        _vi(values, times),
+        interpolate=None,
+        smooth=None,
+    )
+    elapsed_days = (times.values - times.values[0]) / np.timedelta64(1, "D")
+
+    assert out.liot_values.values[0, 0] == pytest.approx(
+        np.trapezoid(values[:, 0, 0], x=elapsed_days)
+    )
+    assert out.liot_values.values[0, 0] == pytest.approx(167.0)
+    assert out.siot_values.values[0, 0] == pytest.approx(0.0)
+    assert out.liot_values.attrs["units"] == "index day"
+    assert "elapsed calendar days" in out.liot_values.attrs["integration"]
+
+
+def test_elapsed_trapezoid_skips_intervals_touching_missing_values():
+    result = _trapezoid_elapsed_days(
+        np.array([[1.0, 3.0, np.nan, 5.0]]),
+        np.array([0.0, 10.0, 30.0, 59.0]),
+    )
+
+    assert result[0] == pytest.approx(20.0)
+
+
+def test_seasonal_short_integral_uses_same_finite_intervals_for_baseline():
+    times = pd.to_datetime(["2019-01-01", "2019-01-11", "2019-03-01", "2019-03-11"])
+    data = xr.DataArray(
+        np.array([0.0, 4.0, np.nan, 6.0]).reshape(4, 1, 1),
+        dims=("time", "y", "x"),
+        coords={"time": times, "y": [0.0], "x": [0.0]},
+    )
+    start = xr.DataArray([[1.0]], dims=("y", "x"), coords={"y": [0.0], "x": [0.0]})
+    end = xr.DataArray([[70.0]], dims=("y", "x"), coords={"y": [0.0], "x": [0.0]})
+    base = xr.DataArray([[1.0]], dims=("y", "x"), coords={"y": [0.0], "x": [0.0]})
+
+    result = get_sios(data, start, end, base)
+
+    # Only the first 10-day interval has two observed endpoints; its baseline-adjusted
+    # trapezoid is ((0 - 1) + (4 - 1)) / 2 * 10 = 10.
+    assert result.values[0, 0] == pytest.approx(10.0)
+
+
 def test_no_preprocessing_and_custom_time_dim():
     curve, times = _season_curve()
     values = np.broadcast_to(curve[:, None, None], (12, 1, 1))
@@ -81,6 +128,22 @@ def test_no_preprocessing_and_custom_time_dim():
         smooth=None,
     )
     assert np.isfinite(out.pos_values.values[0, 0])
+
+
+@pytest.mark.parametrize(
+    "time_index",
+    [
+        [11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0],
+        [0, 1, 2, 3, 4, 5, 5, 7, 8, 9, 10, 11],
+    ],
+)
+def test_unsorted_or_duplicate_time_values_are_rejected(time_index):
+    curve, times = _season_curve()
+    values = np.broadcast_to(curve[:, None, None], (12, 1, 1))
+    reordered = _vi(values, times.values[time_index])
+
+    with pytest.raises(ValueError, match="strictly increasing"):
+        phenometrics(reordered)
 
 
 def test_unknown_method_rejected():

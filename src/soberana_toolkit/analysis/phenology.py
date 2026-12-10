@@ -108,6 +108,13 @@ def phenometrics(
         raise ValueError(f"time_dim '{time_dim}' is not a dimension of the input")
     if not np.issubdtype(vi[time_dim].dtype, np.datetime64):
         raise ValueError(f"'{time_dim}' must hold datetime values")
+    times = np.asarray(vi[time_dim].values).astype("datetime64[ns]")
+    if not times.size:
+        raise ValueError("the time dimension must not be empty")
+    if np.isnat(times).any():
+        raise ValueError("time values must not contain NaT")
+    if np.any(np.diff(times) <= np.timedelta64(0, "ns")):
+        raise ValueError("time values must be strictly increasing")
     if method not in SOS_METHODS:
         raise ValueError(f"method must be one of {SOS_METHODS}")
     if interpolate is not None and interpolate not in _INTERPOLATORS:
@@ -138,6 +145,19 @@ def phenometrics(
         factor=factor,
         abs_value=abs_value,
     )
+
+    index_units = str(vi.attrs.get("units", "index"))
+    for name in ("lios_values", "sios_values", "liot_values", "siot_values"):
+        if name in out:
+            out[name].attrs.update(
+                {
+                    "units": f"{index_units} day",
+                    "integration": "trapezoidal using elapsed calendar days",
+                    "missing_interval_policy": (
+                        "omit intervals with a non-finite endpoint"
+                    ),
+                }
+            )
 
     out.attrs.update(
         {

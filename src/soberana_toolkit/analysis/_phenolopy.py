@@ -11,8 +11,9 @@
 #   - print() statements are routed to a module logger;
 #   - smoothing is NaN-safe and clamps the window to the series length;
 #   - day-of-year outputs are float32 so all-NaN pixels can hold NaN;
-#   - NumPy 2 / current xarray compatibility (np.trapezoid, drop per-pixel 'time' coords).
-# The phenometric definitions themselves (TIMESAT 3.3) are unchanged.
+#   - NumPy 2 / current xarray compatibility (np.trapezoid, drop per-pixel 'time' coords);
+#   - trapezoidal integrals use elapsed days and omit intervals with a non-finite endpoint.
+# Season-point metric definitions follow TIMESAT 3.3.
 
 # phenolopy
 '''
@@ -1916,6 +1917,27 @@ def get_rod(da_peak_values, da_peak_times, da_eos_values, da_eos_times):
     return da_rod_values
 
 
+def _trapezoid_elapsed_days(values, days):
+    """Integrate adjacent finite samples using their elapsed-day spacing."""
+    values = np.asarray(values, dtype=float)
+    days = np.asarray(days, dtype=float)
+    if values.shape[-1] != days.size:
+        raise ValueError("time coordinate length does not match the integration axis")
+    if days.size < 2:
+        return np.full(values.shape[:-1], np.nan, dtype=np.float32)
+
+    intervals = np.diff(days)
+    valid = np.isfinite(values[..., :-1]) & np.isfinite(values[..., 1:])
+    areas = (values[..., :-1] + values[..., 1:]) * 0.5 * intervals
+    result = np.where(valid, areas, 0.0).sum(axis=-1)
+    return np.where(valid.any(axis=-1), result, np.nan).astype(np.float32)
+
+
+def _elapsed_days(da):
+    times = np.asarray(da["time"].values).astype("datetime64[ns]")
+    return np.asarray((times - times[0]) / np.timedelta64(1, "D"), dtype=float)
+
+
 def get_lios(da, da_sos_times, da_eos_times):
     """
     Takes three xarray DataArrays containing vege values and sos/eos times (day of year) to
@@ -1951,11 +1973,11 @@ def get_lios(da, da_sos_times, da_eos_times):
                               (da['time.dayofyear'] <= da_eos_times), 0)
     
     # calculate lios using trapz (note: more sophisticated than integrate)
-    da_lios_values = xr.apply_ufunc(np.trapezoid, da_lios_values, 
+    da_lios_values = xr.apply_ufunc(_trapezoid_elapsed_days, da_lios_values,
                                     input_core_dims=[['time']],
                                     dask='parallelized', 
                                     output_dtypes=[np.float32],
-                                    kwargs={'dx': 1})
+                                    kwargs={'days': _elapsed_days(da)})
     
     # convert type
     da_lios_values = da_lios_values.astype('float32')
@@ -2004,29 +2026,30 @@ def get_sios(da, da_sos_times, da_eos_times, da_base_values):
 
     # get veg vals between sos and eos times, replace any outside vals with 0
     _log.debug('> Calculating short integral of season (sios) values.')
-    da_sios_values = da.where((da['time.dayofyear'] >= da_sos_times) &
-                              (da['time.dayofyear'] <= da_eos_times), 0)
+    in_season = ((da['time.dayofyear'] >= da_sos_times) &
+                 (da['time.dayofyear'] <= da_eos_times))
+    da_sios_values = da.where(in_season, 0)
     
     # calculate sios using trapz (note: more sophisticated than integrate)
-    da_sios_values = xr.apply_ufunc(np.trapezoid, da_sios_values, 
+    da_sios_values = xr.apply_ufunc(_trapezoid_elapsed_days, da_sios_values,
                                     input_core_dims=[['time']],
                                     dask='parallelized', 
                                     output_dtypes=[np.float32],
-                                    kwargs={'dx': 1})
+                                    kwargs={'days': _elapsed_days(da)})
     
     # combine 2d base vals with 3d da, projecting const base val to pixel timeseries (i.e. a rectangle)
-    da_sios_bse_values = da_base_values.combine_first(da)
+    da_sios_bse_values = da_base_values.broadcast_like(da)
     
     # get base vals between sos and eos times, replace any outside vals with 0
-    da_sios_bse_values = da_sios_bse_values.where((da_sios_bse_values['time.dayofyear'] >= da_sos_times) &
-                                                  (da_sios_bse_values['time.dayofyear'] <= da_eos_times), 0)
+    da_sios_bse_values = da_sios_bse_values.where(in_season, 0)
+    da_sios_bse_values = da_sios_bse_values.where(~in_season | da.notnull())
     
     # calculate trapz of base (note: more sophisticated than integrate)
-    da_sios_bse_values = xr.apply_ufunc(np.trapezoid, da_sios_bse_values, 
+    da_sios_bse_values = xr.apply_ufunc(_trapezoid_elapsed_days, da_sios_bse_values,
                                     input_core_dims=[['time']],
                                     dask='parallelized', 
                                     output_dtypes=[np.float32],
-                                    kwargs={'dx': 1})
+                                    kwargs={'days': _elapsed_days(da)})
     
     # remove base trapz from sios values
     da_sios_values = da_sios_values - da_sios_bse_values
@@ -2067,11 +2090,11 @@ def get_liot(da):
 
     # calculate liot using trapz (note: more sophisticated than integrate)
     _log.debug('> Calculating long integral of total (liot) values.')
-    da_liot_values = xr.apply_ufunc(np.trapezoid, da, 
+    da_liot_values = xr.apply_ufunc(_trapezoid_elapsed_days, da,
                                     input_core_dims=[['time']],
                                     dask='parallelized', 
                                     output_dtypes=[np.float32],
-                                    kwargs={'dx': 1})
+                                    kwargs={'days': _elapsed_days(da)})
     
     # convert type
     da_liot_values = da_liot_values.astype('float32')
@@ -2113,21 +2136,21 @@ def get_siot(da, da_base_values):
 
     # calculate siot using trapz (note: more sophisticated than integrate)
     _log.debug('> Calculating short integral of total (siot) values.')
-    da_siot_values = xr.apply_ufunc(np.trapezoid, da, 
+    da_siot_values = xr.apply_ufunc(_trapezoid_elapsed_days, da,
                                     input_core_dims=[['time']],
                                     dask='parallelized', 
                                     output_dtypes=[np.float32],
-                                    kwargs={'dx': 1})
+                                    kwargs={'days': _elapsed_days(da)})
     
     # combine 2d base vals with 3d da, projecting const base val to pixel timeseries (i.e. a rectangle)
-    da_siot_bse_values = da_base_values.combine_first(da)
+    da_siot_bse_values = da_base_values.broadcast_like(da).where(da.notnull())
     
     # calculate trapz of base (note: more sophisticated than integrate)
-    da_siot_bse_values = xr.apply_ufunc(np.trapezoid, da_siot_bse_values, 
+    da_siot_bse_values = xr.apply_ufunc(_trapezoid_elapsed_days, da_siot_bse_values,
                                     input_core_dims=[['time']],
                                     dask='parallelized', 
                                     output_dtypes=[np.float32],
-                                    kwargs={'dx': 1})
+                                    kwargs={'days': _elapsed_days(da)})
     
     # remove base trapz from siot values
     da_siot_values = da_siot_values - da_siot_bse_values
