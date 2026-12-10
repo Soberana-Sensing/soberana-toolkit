@@ -215,6 +215,25 @@ as a warning. Undeclared upsampling is an error, and the climate extractor refus
 Downsampling a finer source is always allowed. `soberana_toolkit.verify` checks the exact lattice;
 `--scan-derived` also checks unregistered rasters under a derived-data directory.
 
+## Land-cover classification
+
+`soberana_toolkit.classification` holds the reusable classification pieces. `taxonomy` defines a
+canonical class set and maps a source legend onto it; unmapped source classes become 0 and are
+excluded from training and scoring. `compare` scores two categorical rasters with a confusion
+matrix, overall accuracy, Cohen's kappa, per-class precision/recall/F1/IoU, and macro F1:
+
+```python
+from soberana_toolkit.classification.compare import compare_categorical
+from soberana_toolkit.classification.taxonomy import TAXONOMY_V1
+
+mapped = TAXONOMY_V1.map_codes(reference.values, "geosenegal_occsol")
+score = compare_categorical(mapped, prediction)
+print(score.accuracy, score.macro_f1)
+```
+
+The comparison is diagnostic, not a validation protocol. Spatially autocorrelated reference labels
+inflate agreement, so accuracy claims need spatial block cross-validation and an independent sample.
+
 ## Running the Sentinel-2 pipeline
 
 ```sh
