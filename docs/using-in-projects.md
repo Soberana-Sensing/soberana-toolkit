@@ -93,8 +93,9 @@ python -m soberana_toolkit.openeo.s2_l2a_processing \
 The no-flag form builds and writes `process_graph.json` and `run_metadata.json` without submitting a
 batch job. `--check` also compares graph process ids with the backend. `--run` submits the job,
 downloads its NetCDF, and splits it into per-variable files. The example's Sentinel-2 source window
-is 2024-01-01 to 2024-12-31. Processing order and count-band meanings are in the
-[S2 pipeline guide](s2-l2a-pipeline.md).
+is 2024-01-01 to 2024-12-31. Sentinel-2-specific YAML keys are documented in
+[S2 L2A configuration](s2-l2a-configuration.md); processing order and count-band meanings are in
+the [S2 pipeline guide](s2-l2a-pipeline.md).
 
 ### Sentinel-1 GRD with openEO
 

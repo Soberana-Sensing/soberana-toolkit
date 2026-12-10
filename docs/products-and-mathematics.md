@@ -10,7 +10,7 @@ algorithms and processing mechanics.
 | Component | Product or result | Main calculation | Run guide |
 |---|---|---|---|
 | Named grid and timeline | No raster; shared spatial and temporal contracts | Snap extents to whole pixels; derive exact pixel centres and expected period starts | [Configuration](configuration.md), [Project use](using-in-projects.md) |
-| openEO Sentinel-2 | Per-band composites; example source window 2024-01-01 to 2024-12-31; optional SCL fractions and counts | Apply spectral formulas per observation, then temporal reducers and one final grid reprojection | [S2 pipeline](s2-l2a-pipeline.md), [Configuration](configuration.md) |
+| openEO Sentinel-2 | Per-band composites; example source window 2024-01-01 to 2024-12-31; optional SCL fractions and counts | Apply spectral formulas per observation, then temporal reducers and one final grid reprojection | [S2 config](s2-l2a-configuration.md), [S2 pipeline](s2-l2a-pipeline.md), [General config](configuration.md) |
 | openEO Sentinel-1 GRD | Per-orbit composites; example window 2016-01-01 to 2025-12-31; derived ratios/differences and counts | Calibrate to linear power, mask, composite and multilook in linear power, then convert to dB | [S1 pipeline](s1-grd-pipeline.md) |
 | openEO Copernicus GLO-30 | Static elevation from source acquisitions 2011–2015; slope and optional topographic-position rasters | 3×3 finite differences for slope; local elevation minus neighbourhood mean for TPI | [Terrain](terrain.md) |
 | GEE Dynamic World | Monthly probabilities and valid-scene counts; example window 2016-01-01 to 2025-12-31 | Per-month arithmetic mean of class probabilities | [Earth Engine](earth-engine.md) |

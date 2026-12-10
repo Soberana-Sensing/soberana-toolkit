@@ -70,6 +70,7 @@ Conventions:
 
 - [`README.md`](README.md): what the toolkit is, installation, and the commands.
 - [`docs/configuration.md`](docs/configuration.md): every grid and dataset key.
+- [`docs/s2-l2a-configuration.md`](docs/s2-l2a-configuration.md): Sentinel-2 dataset keys.
 - [`docs/s2-l2a-pipeline.md`](docs/s2-l2a-pipeline.md): the Sentinel-2 graph, processing order,
   and `run_metadata.json`.
 - [`docs/products-and-mathematics.md`](docs/products-and-mathematics.md): product inventory and
