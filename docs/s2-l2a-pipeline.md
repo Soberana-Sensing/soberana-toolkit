@@ -2,8 +2,9 @@
 
 This page covers `soberana_toolkit.openeo.s2_l2a_processing`. It explains the openEO graph the
 module builds, the order of its steps, and the `run_metadata.json` it writes. The general
-config-to-product flow is in [`README.md`](../README.md#how-the-pieces-connect). Config keys are in
-[`configuration.md`](configuration.md).
+config-to-product flow is in [`README.md`](../README.md#how-the-pieces-connect). Shared project,
+grid and timeline settings are in [`configuration.md`](configuration.md); Sentinel-2 dataset keys
+are in [`s2-l2a-configuration.md`](s2-l2a-configuration.md).
 
 ## Processing order
 

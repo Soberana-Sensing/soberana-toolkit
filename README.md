@@ -165,7 +165,10 @@ AOI. Copy it as a starting point.
 
 ## Configuration
 
-Every key is documented in **[docs/configuration.md](docs/configuration.md)**. In short:
+Shared project, grid, timeline and verifier settings are documented in
+**[docs/configuration.md](docs/configuration.md)**. Processor-specific YAML keys live in each
+pipeline's guide; for Sentinel-2 see
+**[docs/s2-l2a-configuration.md](docs/s2-l2a-configuration.md)**. In short:
 
 ```yaml
 # config/grids/utm28_30m.yaml
@@ -248,8 +251,9 @@ features, model validation, prediction rasters, and their provenance. See
 |---|---|
 | Install and run toolkit components in another project | [Running in projects](docs/using-in-projects.md) |
 | Browse each product, outputs, and calculations | [Products and mathematics](docs/products-and-mathematics.md) |
-| Grid, timeline, project manifest, dataset YAML | [Configuration reference](docs/configuration.md) |
-| Sentinel-2 | [S2 pipeline](docs/s2-l2a-pipeline.md) |
+| Project manifest, grids and timelines | [General configuration](docs/configuration.md) |
+| Sentinel-2 dataset YAML | [S2 configuration](docs/s2-l2a-configuration.md) |
+| Sentinel-2 processing | [S2 pipeline](docs/s2-l2a-pipeline.md) |
 | Sentinel-1 | [S1 GRD pipeline](docs/s1-grd-pipeline.md) |
 | Slope and HAND | [Terrain derivatives](docs/terrain.md) |
 | Earth Engine, Dynamic World, static images, climate | [Earth Engine products](docs/earth-engine.md) |

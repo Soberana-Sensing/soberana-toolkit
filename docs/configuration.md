@@ -1,6 +1,6 @@
 # Configuration reference
 
-A consuming project describes its work in two kinds of YAML file:
+A consuming project describes its work in four kinds of YAML files:
 
 | File | Read by | Purpose |
 |------|---------|---------|
@@ -77,103 +77,6 @@ turn the finding into a warning; without it, verification errors. `--scan-derive
 per-file `usage` and `native_resolution` attributes, so unregistered upsampled rasters are caught
 too. Downsampling a finer source is always allowed.
 
-## Dataset file
-
-The key set in this section is for the Sentinel-2 pipeline. Sentinel-1, terrain and Earth Engine
-modules use the same project-owned `config/datasets/` directory but have their own source schemas;
-see [Running in projects](using-in-projects.md) and [Earth Engine products](earth-engine.md).
-Keys marked *verify* are also read by `python -m soberana_toolkit.verify`.
-
-### Top level
-
-| Key | Required | Notes |
-|-----|----------|-------|
-| `name` | yes | Batch job title and metadata name. The verifier falls back to the file stem. |
-| `grid` | yes (*verify*) | Name of a grid in `config/grids/`. |
-| `grid_extent` | no | Set to `buffer` for intentionally larger routing inputs; verification checks their pixel lattice without requiring the AOI extent. |
-| `timeline` | yes (*verify*) | Name of a timeline in `config/timelines/`. `processing.temporal.aggregate.period` must equal the timeline's period. |
-| `source` | yes | See below. |
-| `aoi.geojson` | yes | Path to a GeoJSON geometry. It is used for `spatial_extent` and, optionally, clipping. |
-| `processing` | no | Masking, spatial, and temporal settings. |
-| `indices` | no | Named formulas computed from `source.roles`. |
-| `scl_classes` | no | Per-observation SCL class indicators, aggregated into fractions. |
-| `output` | yes | Output bands, directory, and format. |
-
-### Processing order
-
-```text
-load bands + SCL -> scale -> build dilated SCL mask -> index formulas at native band resolution
--> temporal aggregation -> gap fill -> reproject to the grid -> AOI clip -> spatial window
-```
-
-Indices run per observation, before compositing, on the native lattice of the bands in each
-formula. When a formula mixes band resolutions, every operand is resampled to the coarsest band
-in that formula with `average`; nothing is upsampled to invent detail. For example, NDVI from
-B04 and B08 stays at 10 m, while NDMI from B08 (10 m) and B11 (20 m) is computed at 20 m.
-Native pixel sizes come from the collection metadata (`gsd`); `source.native_resolution` is the
-fallback when the backend does not publish them.
-
-Only the temporal composite is reprojected to the grid. This keeps cloud masking and index
-arithmetic ahead of compositing, the order used in Sentinel-2 compositing practice, and avoids
-building the composite from reflectance pixels that were already mixed by resampling.
-
-### `source`
-
-| Key | Required | Default | Notes |
-|-----|----------|---------|-------|
-| `collection` | yes | | openEO collection id, e.g. `SENTINEL2_L2A`. |
-| `time_start` | yes | | ISO date. |
-| `time_end` | yes | | ISO date, **inclusive**. The pipeline adds one day for openEO's exclusive end. |
-| `roles` | yes | | Mapping from formula name to collection band, e.g. `red: B04`. Only these bands and `SCL` are loaded. |
-| `native_resolution` | *verify* | | Source pixel size in the grid CRS units (metres for a projected grid). The verifier needs it to apply `resolution_policy` and to reject upsampling. |
-| `scale` | no | `1.0` | Multiplies spectral bands before masking. Use `0.0001` to get L2A reflectance. `SCL` is never scaled. |
-| `max_cloud_cover` | no | none | Scene-level cloud cover filter, in percent. |
-| `backend_url` | no | `openeo.dataspace.copernicus.eu` | |
-| `provider`, `citation` | no | | Copied into `run_metadata.json`. |
-
-### `processing.mask.scl`
-
-```yaml
-processing:
-  mask:
-    scl:
-      dilation: {kernel1_size: 17, kernel2_size: 77}
-```
-
-When it is present, `dilation` is required. Its keys are passed unchanged to the CDSE
-`to_scl_dilation_mask` process, so you can use any argument that process accepts. The mask is
-built on the native SCL grid and applied to each index and raw band on that band's own lattice,
-before any compositing or reprojection. It covers the spectral bands and the `scl_classes`
-indicators. Leave `scl` out (or empty) to disable masking. The older plain class-list mask is no
-longer supported.
-
-### `processing.spatial`
-
-| Key | Default | Notes |
-|-----|---------|---------|
-| `resample.method` | `bilinear` | Reprojection of spectral bands and indices. |
-| `resample.scl_method` | `average` | Reprojection of SCL class fractions and the `n_images`/`n_valid` counts. |
-| `clip_to_aoi` | `false` | Apply `mask_polygon` with the AOI after reprojection. |
-| `aggregate_window` | none | `{size: [h, w], reducer: mean, boundary: pad, align: upper-left}`. Experimental in openEO. |
-
-Allowed resampling methods: `near`, `bilinear`, `cubic`, `cubicspline`, `lanczos`, `average`,
-`mode`, `max`, `min`, `med`, `q1`, `q3`, `rms`, `sum`.
-
-Reprojection to the grid always happens, whatever is set here: CRS, resolution, and alignment
-come from the grid file. It is the last spatial step, after masking, index arithmetic and
-temporal aggregation, so the composite is built at native resolution and resampled once.
-
-The commented block in the example config documents the three knobs, it does not disable them.
-Leaving `spatial` out keeps the defaults in the table above: `bilinear` for bands and indices,
-`average` for class fractions and counts, no AOI clip, no spatial window. Uncomment a key only to
-change one of those decisions. `aggregate_window` is a spatial mean on the composited values, so
-it blurs across field edges; it is unrelated to the SCL mask, which only removes cloudy pixels
-and their dilation.
-
-`average` is the default for class fractions and counts because they are continuous values once
-aggregated. A `near` reprojection would copy a single native value instead of averaging the
-native pixels under the grid pixel.
-
 ## Timeline file
 
 ```yaml
@@ -184,8 +87,8 @@ start: 2016-01-01      # first period starts here
 end: 2025-12-31        # inclusive
 ```
 
-A timeline is the only place a temporal period is set. Every dataset in a project names one
-timeline, so products share the same time steps. The verifier rejects a dataset whose
+A timeline is the only place a temporal period is set. Every temporal dataset names one timeline,
+so temporal products share the same time steps. The verifier rejects a dataset whose
 `processing.temporal.aggregate.period` differs from its timeline. It also checks the time axis of
 each product: every period the timeline covers must appear once, at its period start.
 
@@ -209,96 +112,47 @@ in that year.
 Copy `examples/config/timelines/monthly_2016_2025.yaml` as a starting point for a 2016-01-01 to
 2025-12-31 monthly project.
 
-### `processing.temporal`
+## Dataset configuration
 
-```yaml
-processing:
-  temporal:
-    aggregate: {period: month, reducer: median}
-    gap_fill: linear
-```
+Dataset YAML files share a project directory but not one universal schema. Each processing module
+validates the keys it consumes. Do not copy a Sentinel-2 `source` or `processing` block into a
+Sentinel-1, terrain, or Earth Engine config without checking that module's guide.
 
-| Key | Notes |
-|-----|-------|
-| `aggregate.period` | `hour`, `day`, `week`, `dekad`, `month`, `season`, `tropical-season`, `year`, `decade`, `decade-ad`. |
-| `aggregate.intervals` | List of `[start, end]` pairs. Takes precedence over `period`. |
-| `aggregate.labels` | Optional, one label per interval. |
-| `aggregate.reducer` | Required with `aggregate`: `mean`, `median`, `min`, `max`, `sum`, `sd`, `variance`, `first`, `last`, `count`, `product`. SCL class layers always use `mean`, which gives a fraction. |
-| `gap_fill` | `linear` only. Interpolates along `t` and leaves the count bands alone. |
+Common project-facing fields are:
 
-A temporal aggregate also adds two count bands:
+| Field | Role |
+|---|---|
+| `name` | Product/run name used in output metadata. |
+| `grid` | Named CRS, resolution, alignment policy, and optional fixed extent. |
+| `timeline` | Shared period window for temporal products. Required by project manifests. |
+| `aoi` | Project GeoJSON input, where that processor uses an AOI. |
+| `source` | Module-specific collection, asset, date window, resolution, citation and provider. |
+| `processing` | Module-specific calculations and resampling. |
+| `output.dir` | Project-relative output directory for products and run metadata. |
 
-- `n_images`: source observations selected in each period, before per-pixel masking. It is
-  always written.
-- `n_valid`: unmasked observations at each pixel. Set `output.n_valid: false` to leave it out.
+Standalone static dataset configs set `static: true`; when verified individually they do not need a
+timeline. A project manifest currently requires every listed dataset to match its grid and timeline.
 
-### `indices`
+The verifier also reads `source.native_resolution`, `output.visualization_only`, `output.non_spatial`,
+and `grid_extent`. Coarse rasters placed on finer grids must be marked visualization-only and must
+not be used for models, statistics, or calibration. `non_spatial` lists files in an output directory
+that are summaries rather than spatial rasters. These flags describe verifier behavior; they are not
+processing steps.
 
-```yaml
-indices:
-  NDVI:
-    formula: safe_div(nir - red, nir + red)
-    description: Normalized difference vegetation index.
-```
+Module-specific config references:
 
-Formulas can use role names, earlier index names (in file order), numbers, `+ - * / **`, unary
-minus, parentheses, and these functions:
+- [Sentinel-2 L2A](s2-l2a-configuration.md)
+- [Sentinel-1 GRD](s1-grd-pipeline.md) and [example config](../examples/config/datasets/s1_grd_monthly.yaml)
+- [GLO-30 terrain](terrain.md) and [example config](../examples/config/datasets/dem_glo30.yaml)
+- [Earth Engine products](earth-engine.md)
+- [PRICOS](pricos.md), [phenology](phenology.md), and [GeoSenegal](geosenegal.md)
 
-| Function | Meaning |
-|----------|---------|
-| `sqrt(x)`, `abs(x)`, `ln(x)`, `log10(x)`, `exp(x)` | as named |
-| `sqrt_clip(x)` | `sqrt(max(x, 0))` |
-| `safe_div(a, b)` | `a / b`, nodata where `b == 0` |
+## Verification and provenance
 
-Formulas are parsed against this whitelist and never passed to `eval`, so anything else is
-rejected: attribute access, comparisons, other calls, and string literals.
+Run `python -m soberana_toolkit.verify` from the consuming project root. It checks project manifests
+or registered dataset outputs against the configured grid and timeline. `--dataset-config` checks a
+chosen config; `--grid` checks explicit NetCDF files; `--scan-derived` checks unregistered spatial
+NetCDF files. Verification reports findings and never repairs files.
 
-The pipeline evaluates formulas over plain single-band cubes, so parsed terms combine freely:
-`nir + safe_div(a, b)` is valid. (Calling `eval_formula` directly with openEO band-math cubes is
-different: `safe_div` leaves band-math mode and that combination raises `BandMathException`. The
-pipeline does not use that mode.)
-
-`description` becomes the variable and file `description` attribute in the NetCDF output. The
-browser shows it under the map.
-
-### `scl_classes`
-
-```yaml
-scl_classes:
-  scl_vegetation: 4
-  scl_soil: 5
-  scl_water: 6
-```
-
-Each entry becomes a 0/1 indicator per observation. It is masked like the spectral bands,
-aggregated with `mean` at native SCL resolution, then reprojected with `scl_method`, so the
-monthly value is the fraction of valid observations in those classes. A value can be one class
-code or a list of codes. Names must not clash with roles or indices. The browser groups the
-`SCL_CLASS_STYLES` fraction files (`scl_water`, `scl_soil`, `scl_vegetation`) into one
-classification. It also offers any spatial raster with a `code=label` `legend` attribute as
-another classification, which is how the GeoSenegal OCCSOL maps (reference years 2015 and 2020)
-feed the same comparisons.
-
-### `output`
-
-| Key | Required | Default | Notes |
-|-----|----------|---------|-------|
-| `bands` | yes | | Roles, indices, or `scl_classes` names to save. Each name becomes a file name, so it cannot contain `/` or be `.`/`..`. |
-| `dir` | *verify* | `out` | Where the graph, metadata, and products are written. The verifier requires it. |
-| `format` | no | `NetCDF` | NetCDF results are split into one `<band>.nc` per band. Other formats are downloaded as the backend returns them. |
-| `options` | no | | Passed to `save_result`. |
-| `job_options` | no | | Passed to `create_job`, e.g. executor memory. |
-| `n_valid` | no | `true` | Only meaningful with a temporal aggregate. |
-| `descriptions` | no | | `{band: text}`. Overrides index descriptions and the defaults for the count bands. |
-| `visualization_only` | no | `false` | For the climate extractor: accept a grid finer than `source.native_resolution` as a display layer. Such rasters are tagged `usage: visualization_only` and the verifier reports them as warnings, never as analysis input. |
-| `non_spatial` | no | | NetCDF files in this directory that have no x/y grid, such as AOI summaries. Excluded from dataset verification. |
-
-## What a run writes
-
-Inside `output.dir`:
-
-| File | When |
-|------|------|
-| `process_graph.json` | Every invocation, including `--check` and a plain dry build. |
-| `run_metadata.json` | Every invocation. Grid name, path, and SHA-256, CRS, resolution, dates, AOI, bands, config path, timestamp, and `job_id` after `--run`. |
-| `<band>.nc` | `--run` with NetCDF output. Each file has one variable, the grid CRS as a `crs` grid mapping, and its description. |
+Processors write `run_metadata.json` beside their outputs with source identifiers, dates, AOI, grid
+and processing parameters. Keep that metadata with the products so each result can be reproduced.
