@@ -6,7 +6,7 @@ A consuming project describes its work in two kinds of YAML file:
 |------|---------|---------|
 | `config/grids/<name>.yaml` | `grid.load_grid`, the pipeline, the verifier | CRS, pixel size, alignment |
 | `config/timelines/<name>.yaml` | `timeline.load_timeline`, the verifier | temporal period and window |
-| `config/datasets/<name>.yaml` | `openeo.s2_l2a_processing`, the verifier | source, dates, AOI, processing, outputs |
+| `config/datasets/<name>.yaml` | The named processing module and the verifier | source, dates, AOI, processing, outputs; schemas vary by module |
 | `config/project.yaml` | the verifier | the project's grid, timeline and dataset list |
 
 All relative paths (grids directory, AOI, output directory) are resolved against the current
@@ -79,8 +79,10 @@ too. Downsampling a finer source is always allowed.
 
 ## Dataset file
 
-The complete key set for the Sentinel-2 pipeline. Keys marked *verify* are also read by
-`python -m soberana_toolkit.verify`.
+The key set in this section is for the Sentinel-2 pipeline. Sentinel-1, terrain and Earth Engine
+modules use the same project-owned `config/datasets/` directory but have their own source schemas;
+see [Running in projects](using-in-projects.md) and [Earth Engine products](earth-engine.md).
+Keys marked *verify* are also read by `python -m soberana_toolkit.verify`.
 
 ### Top level
 
