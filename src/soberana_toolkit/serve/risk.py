@@ -13,6 +13,7 @@ REDUCERS = {
     "max_annual_mean": "Maximum annual mean over full series",
     "max_rolling_2year_integral": "Maximum rolling 2-year integral (AUC)",
     "integral": "Integral (AUC; needs a date window)",
+    "selected_date": "Value at selected browser date",
 }
 SCALINGS = {
     "minmax": "Min-max [0, 1]",
@@ -31,15 +32,17 @@ def reduce_time(
     reducer: str,
     start: object | None = None,
     end: object | None = None,
+    time_value: object | None = None,
     time_dim: str | None = None,
 ) -> xr.DataArray:
     """Aggregate a temporal raster to one map.
 
-    All reducers except ``integral`` use the complete time series. The integral is
-    trapezoidal area-under-the-curve in value-days over an inclusive date window;
-    adjacent intervals with a NaN endpoint are omitted. ``max_annual_mean`` takes
-    the maximum annual mean. ``max_rolling_2year_integral`` computes trapezoidal AUC
-    for each fully covered, rolling two-calendar-year window, then takes the maximum.
+    ``selected_date`` selects one exact timestamp. All reducers except ``integral``
+    and ``selected_date`` use the complete time series. The integral is trapezoidal
+    area-under-the-curve in value-days over an inclusive date window; adjacent
+    intervals with a NaN endpoint are omitted. ``max_annual_mean`` takes the maximum
+    annual mean. ``max_rolling_2year_integral`` computes trapezoidal AUC for each
+    fully covered, rolling two-calendar-year window, then takes the maximum.
     """
     if reducer == "static":
         return data
@@ -51,6 +54,20 @@ def reduce_time(
         raise ValueError("a temporal reducer needs a time dimension")
 
     times = np.asarray(data[time_dim].values).astype("datetime64[ns]")
+    if reducer == "selected_date":
+        if time_value is None:
+            raise ValueError("selected_date requires a time_value")
+        selected_time = np.datetime64(time_value, "ns")
+        matches = np.flatnonzero(times == selected_time)
+        if matches.size != 1:
+            raise ValueError(
+                f"selected date {time_value} appears {matches.size} times in the time axis"
+            )
+        return _with_crs(
+            data.isel({time_dim: int(matches[0])}, drop=True),
+            crs,
+        )
+
     if reducer in {"integral", "max_rolling_2year_integral"} and np.any(
         np.diff(times) <= np.timedelta64(0, "ns")
     ):

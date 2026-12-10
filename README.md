@@ -131,7 +131,8 @@ so split multi-year products by year first.
 The browser can combine two raster layers into one heuristic risk index. Max, median, mean,
 minimum, max of annual means, and maximum rolling two-year AUC use the full available time
 series; a single trapezoidal area-under-the-curve (AUC) uses a selected date window and reports
-index-days. Static rasters such as HAND skip temporal aggregation. Layers can be inverted,
+index-days. **Selected date** uses the current browser date for a monthly slice. Static rasters such
+as HAND skip temporal aggregation. Layers can be inverted,
 scaled to [0, 1], then averaged with weights. The recipe and formula are shown with the map, and
 the recipe can be downloaded as YAML. The optional class restriction uses selected class maps such as
 `geosenegal_occsol`; binary masks such as channel/not-channel are excluded. Pixels outside the

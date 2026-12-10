@@ -1,1 +1,1 @@
-"""Land-cover classification: taxonomy, comparison, and training utilities."""
+"""Categorical classification: taxonomy, spectral rules, comparison and training utilities."""

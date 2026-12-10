@@ -38,6 +38,7 @@ the rule also works for unscaled values.
 | `max_annual_mean` | Mean per calendar year, then maximum across all years |
 | `max_rolling_2year_integral` | Trapezoidal AUC for each rolling two-calendar-year window, then maximum AUC |
 | `integral` | Trapezoidal area under the curve over a selected date window, in index-days |
+| `selected_date` | Exact slice at the date selected in the browser sidebar |
 
 `max_rolling_2year_integral` advances the window by one calendar year: for example,
 2016-01-01 to 2018-01-01, then 2017-01-01 to 2019-01-01. It computes a trapezoidal integral
@@ -55,6 +56,11 @@ index-days), so results depend on the duration of the chosen window.
 first, then the maximum across years. It uses the full available time series. The date window
 does not truncate this or the other non-integral reducers.
 
+`selected_date` selects one exact timestamp from the global browser date. Use it with a
+precomputed trailing-window layer (for example, a 24-month proxy frequency ending at each month)
+to build a map that changes with the sidebar date. If a layer has no exact slice at the selected
+timestamp, the builder reports an error instead of choosing a nearby date.
+
 CRSI is negatively related to soil salinity (Scudiero et al. 2015, r about -0.75), so a salinity
 risk layer should invert it: higher CRSI means healthier canopy and lower risk.
 
@@ -63,13 +69,14 @@ risk layer should invert it: higher CRSI means healthier canopy and lower risk.
 1. Open **Risk map · weighted layers** and expand **Build a risk map**.
 2. For each of the two layers choose:
    - product and variable
-   - aggregation (temporal variables only)
+   - aggregation (temporal variables only), including **Selected date** for the sidebar date
    - whether lower values mean higher risk
    - scaling
    - weight
-3. If any layer uses `integral`, choose the AUC window start and end. Other reducers always use
-   the full available time series. For example, use `max_rolling_2year_integral` for the
-   maximum AUC across rolling two-calendar-year windows.
+3. If any layer uses `integral`, choose the AUC window start and end. Other reducers use the full
+   available series, except `selected_date`, which uses the sidebar date. For example, use
+   `selected_date` on a trailing 24-month salinity-frequency layer and combine it with static HAND
+   to inspect how current proxy persistence intersects terrain susceptibility.
 4. Optionally restrict the result to one class. Choose a class source and class; pixels outside
    that class become blank. Available sources follow the class variables selected in the
    sidebar, so a selected `geosenegal_occsol` map can provide its land-cover classes. Binary
@@ -124,3 +131,6 @@ and turning the recipe into a CLI job are deliberate later steps.
   risk window.
 - Weights are assumptions, not fitted coefficients. Changing them changes the map; the recipe
   records what was used so a result can be explained later.
+- `selected_date` makes the chosen slice time-aware, but it does not make the weighted index
+  calibrated. A monthly proxy frequency is a fraction of rule detections, not a probability of
+  measured soil salinity.
