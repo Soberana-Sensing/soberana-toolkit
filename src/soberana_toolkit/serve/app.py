@@ -199,9 +199,16 @@ def _cached_risk_values(
     start: str | None,
     end: str | None,
     reducer: str,
+    time_value: str | None,
 ) -> xr.DataArray:
     with open_netcdf(path) as dataset:
-        return reduce_time(dataset[variable], start=start, end=end, reducer=reducer).load()
+        return reduce_time(
+            dataset[variable],
+            start=start,
+            end=end,
+            reducer=reducer,
+            time_value=time_value,
+        ).load()
 
 
 @st.cache_data(show_spinner=False)
@@ -972,7 +979,10 @@ def _variable_changed(group: str, groups: dict[str, tuple[str, ...]]) -> None:
 
 
 def _risk_layer_controls(
-    index: int, datasets: list[Path], selection: dict[Path, tuple[str, ...]]
+    index: int,
+    datasets: list[Path],
+    selection: dict[Path, tuple[str, ...]],
+    chosen: object,
 ) -> dict | None:
     with st.container(border=True):
         product = st.selectbox(
@@ -1008,6 +1018,8 @@ def _risk_layer_controls(
                 format_func=lambda key: REDUCERS[key],
                 key=f"risk_{index}_reducer",
             )
+            if reducer == "selected_date":
+                st.caption(f"Uses the browser date: {chosen}")
         else:
             reducer = "static"
             st.caption("Static raster: no date reduction.")
@@ -1045,6 +1057,7 @@ def _risk_formula(
     mask_label: str | None,
     start: object | None,
     end: object | None,
+    selected_date: object | None,
 ) -> str:
     terms = []
     for spec in specs:
@@ -1052,6 +1065,8 @@ def _risk_formula(
             source = spec["variable"]
         elif spec["reducer"] == "integral":
             source = f"AUC({spec['variable']}; {start} to {end})"
+        elif spec["reducer"] == "selected_date":
+            source = f"{spec['variable']}({selected_date})"
         else:
             source = f"{spec['reducer']}({spec['variable']}; full series)"
         if spec["invert"]:
@@ -1069,7 +1084,11 @@ def _risk_formula(
 
 
 def _risk_recipe(
-    specs: list[dict], start: object | None, end: object | None, mask_label: str | None
+    specs: list[dict],
+    start: object | None,
+    end: object | None,
+    mask_label: str | None,
+    selected_date: object | None,
 ) -> str:
     recipe = {
         "combine": "weighted_sum",
@@ -1082,12 +1101,19 @@ def _risk_recipe(
                 "invert": spec["invert"],
                 "scaling": spec["scaling"],
                 "weight": spec["weight"],
+                **(
+                    {"date": str(selected_date)}
+                    if spec["reducer"] == "selected_date"
+                    else {}
+                ),
             }
             for spec in specs
         ],
     }
     if start is not None and end is not None:
         recipe["window"] = {"start": str(start), "end": str(end)}
+    if selected_date is not None:
+        recipe["selected_date"] = str(selected_date)
     if mask_label:
         recipe["class_mask"] = mask_label
     return yaml.safe_dump(recipe, sort_keys=False)
@@ -1099,6 +1125,7 @@ def _render_risk_map(
     start: object | None,
     end: object | None,
     mask_label: str | None,
+    selected_date: object | None,
 ) -> None:
     values = np.asarray(result.values, dtype=float)
     finite = np.isfinite(values)
@@ -1121,9 +1148,13 @@ def _render_risk_map(
             _heatmap(
                 result,
                 (
-                    f"Risk map · {start} to {end}"
-                    if start is not None and end is not None
-                    else "Risk map · full time series"
+                    f"Risk map · {selected_date}"
+                    if selected_date is not None
+                    else (
+                        f"Risk map · {start} to {end}"
+                        if start is not None and end is not None
+                        else "Risk map · full time series"
+                    )
                 ),
                 "Risk",
                 stretch=False,
@@ -1138,9 +1169,12 @@ def _render_risk_map(
             width="stretch",
             key="risk_histogram",
         )
-    recipe = _risk_recipe(specs, start, end, mask_label)
+    recipe = _risk_recipe(specs, start, end, mask_label, selected_date)
     st.markdown("**Formula**")
-    st.code(_risk_formula(specs, mask_label, start, end), language="text")
+    st.code(
+        _risk_formula(specs, mask_label, start, end, selected_date),
+        language="text",
+    )
     st.download_button(
         "Download recipe YAML",
         recipe,
@@ -1151,11 +1185,11 @@ def _render_risk_map(
     with st.expander("Recipe YAML", expanded=False):
         st.code(recipe, language="yaml")
     st.caption(
-        "Non-integral reducers use the full available time series. AUC uses the selected date "
-        "window and trapezoidal integration in value-days. Layers are inverted before scaling, "
-        "then averaged with normalized weights. The result is a heuristic index, not a calibrated "
-        "prediction. Every layer must have a finite value at a pixel for that pixel to receive "
-        "a risk value."
+        "Reducers use the full available time series except AUC, which uses the selected date "
+        "window, and Selected date, which uses the browser date. AUC is trapezoidal in value-days. "
+        "Layers are inverted before scaling, then averaged with normalized weights. The result is "
+        "a heuristic index, not a calibrated prediction. Every layer must have a finite value at "
+        "a pixel for that pixel to receive a risk value."
     )
 
 
@@ -1976,19 +2010,25 @@ st.subheader("Risk map · weighted layers")
 with st.expander("Build a risk map", expanded=False):
     st.caption(
         "Pick two layers. Aggregations use each variable's full time series except AUC, which "
-        "uses the optional date window. Layers are optionally inverted, scaled to [0, 1], then "
-        "combined with weights. Static rasters such as HAND need no aggregation."
+        "uses the optional date window. Selected date uses the browser date. Layers are optionally "
+        "inverted, scaled to [0, 1], then combined with weights. Static rasters such as HAND need "
+        "no aggregation."
     )
     risk_specs = [
         spec
         for spec in (
-            _risk_layer_controls(0, selected_datasets, selection),
-            _risk_layer_controls(1, selected_datasets, selection),
+            _risk_layer_controls(0, selected_datasets, selection, chosen),
+            _risk_layer_controls(1, selected_datasets, selection, chosen),
         )
         if spec is not None
     ]
 
     needs_window = any(spec["reducer"] == "integral" for spec in risk_specs)
+    selected_date = (
+        chosen
+        if any(spec["reducer"] == "selected_date" for spec in risk_specs)
+        else None
+    )
     if needs_window:
         if len(date_options) == 1:
             risk_start = risk_end = date_options[0]
@@ -2009,7 +2049,7 @@ with st.expander("Build a risk map", expanded=False):
         risk_start = risk_end = None
         st.caption(
             "The selected reducers use the complete available time series. Choose Integral "
-            "(AUC) on a temporal layer to set a date window."
+            "(AUC) to set a date window, or Selected date to use the current browser date."
         )
 
     mask_on = False
@@ -2080,6 +2120,7 @@ with st.expander("Build a risk map", expanded=False):
                     None if risk_start is None else str(risk_start),
                     None if risk_end is None else str(risk_end),
                     spec["reducer"],
+                    None if spec["reducer"] != "selected_date" else str(chosen),
                 )
                 if spec["invert"]:
                     values = invert_values(values)
@@ -2104,19 +2145,30 @@ with st.expander("Build a risk map", expanded=False):
                 "start": risk_start,
                 "end": risk_end,
                 "mask": mask_label,
+                "selected_date": selected_date,
             }
         except ValueError as error:
             st.warning(str(error))
 
     state = st.session_state.get("risk_map_state")
     if state:
-        _render_risk_map(
-            state["result"],
-            state["specs"],
-            state["start"],
-            state["end"],
-            state["mask"],
-        )
+        if (
+            state.get("selected_date") is not None
+            and str(state.get("selected_date")) != str(chosen)
+        ):
+            st.info(
+                f"This risk map was built for {state.get('selected_date')}. "
+                "Press **Build risk map** to update it for the selected date."
+            )
+        else:
+            _render_risk_map(
+                state["result"],
+                state["specs"],
+                state["start"],
+                state["end"],
+                state["mask"],
+                state.get("selected_date"),
+            )
     else:
         st.caption(
             "Choose two layers and press **Build risk map**. The output grid is layer 1's grid; "

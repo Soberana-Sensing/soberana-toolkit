@@ -48,6 +48,32 @@ def test_maximum_uses_the_full_series():
     assert str(reduced.rio.crs) == "EPSG:32628"
 
 
+def test_selected_date_returns_the_exact_time_slice():
+    times = np.array(
+        ["2024-01-01", "2024-02-01", "2024-03-01"], dtype="datetime64[ns]"
+    )
+    values = np.arange(3 * Y.size * X.size, dtype=float).reshape(3, Y.size, X.size)
+    data = _raster(values, times=times)
+
+    selected = reduce_time(
+        data, reducer="selected_date", time_value="2024-02-01"
+    )
+
+    assert selected.dims == ("y", "x")
+    np.testing.assert_array_equal(selected.values, values[1])
+    assert str(selected.rio.crs) == "EPSG:32628"
+
+
+def test_selected_date_requires_exactly_one_match():
+    times = np.array(["2024-01-01", "2024-02-01"], dtype="datetime64[ns]")
+    data = _raster(np.ones((2, Y.size, X.size)), times=times)
+
+    with pytest.raises(ValueError, match="selected_date requires"):
+        reduce_time(data, reducer="selected_date")
+    with pytest.raises(ValueError, match="appears 0 times"):
+        reduce_time(data, reducer="selected_date", time_value="2024-03-01")
+
+
 def test_reduce_time_takes_the_maximum_of_annual_means():
     times = np.array(
         [

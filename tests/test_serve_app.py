@@ -656,6 +656,21 @@ def test_app_builds_a_weighted_risk_map(project):
     assert "elevation" in code
 
 
+def test_app_builds_a_risk_map_at_the_selected_browser_date(project):
+    app = run_app()
+    app.selectbox(key="risk_0_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="risk_0_variable").select("NDVI").run()
+    app.selectbox(key="risk_0_reducer").select("Value at selected browser date").run()
+    app.selectbox(key="risk_1_product").select(Path("data/derived/dem")).run()
+    app.selectbox(key="risk_1_variable").select("elevation").run()
+    app.button(key="risk_build").click().run()
+
+    assert not app.exception, [e.value for e in app.exception]
+    code = "\n".join(block.value for block in app.get("code"))
+    assert "NDVI(2024-01-01)" in code
+    assert "elevation" in code
+
+
 def test_app_only_shows_date_window_for_auc_layer(project):
     app = run_app()
     app.selectbox(key="risk_0_product").select(Path("data/derived/s2_l2a_monthly")).run()

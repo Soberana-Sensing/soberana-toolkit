@@ -77,6 +77,11 @@ hard rule labels only: it does not fit a model or return probabilities. A consum
 to monthly composites dated 2016-01 through 2025-12, but that is a monthly adaptation; the paper's
 label-generation composites cover summers 2020-2025.
 
+`trailing_class_frequency()` summarizes repeated class maps over a complete, causal monthly window.
+By default code 0 is excluded from the denominator. Pass `valid_mask=` when code 0 means “valid
+input, no class rule matched”; those months then count as non-membership rather than missing data.
+It returns a recurrence fraction, not a probability.
+
 ## Causal trailing-window features
 
 `trailing_features()` accepts a monthly `t, y, x` DataArray and returns one variable per statistic.
