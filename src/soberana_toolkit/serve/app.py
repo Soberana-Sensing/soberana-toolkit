@@ -34,11 +34,14 @@ from soberana_toolkit.serve.risk import (
     WINDOWS,
     aggregate_time,
     align_to,
+    class_stratified_sum,
     common_sample_positions,
     common_samples,
     invert_values,
     pairwise_correlations,
+    precipitation_seasons,
     scale_values,
+    seasonal_time_features,
     weighted_sum,
 )
 from soberana_toolkit.serve.statistics import (
@@ -225,6 +228,47 @@ def _cached_risk_values(
             months=months,
             percentile=percentile,
         ).load()
+
+
+@st.cache_data(show_spinner="Deriving wet and dry seasons from rainfall...")
+def _cached_risk_seasons(
+    path: str, variable: str, signature: tuple[int, int], wet_month_count: int
+) -> dict:
+    with open_netcdf(path) as dataset:
+        rainfall = dataset[variable].load()
+    wet, dry = precipitation_seasons(rainfall, wet_month_count=wet_month_count)
+    time_dim = _time_dim(rainfall)
+    times = np.asarray(rainfall[time_dim].values).astype("datetime64[D]")
+    return {
+        "wet_months": wet,
+        "dry_months": dry,
+        "start": str(times.min()),
+        "end": str(times.max()),
+    }
+
+
+@st.cache_data(show_spinner="Calculating seasonal time-series feature...")
+def _cached_seasonal_feature(
+    path: str,
+    variable: str,
+    signature: tuple[int, int],
+    feature: str,
+    wet_months: tuple[int, ...],
+    dry_months: tuple[int, ...],
+    min_observations_per_year: int,
+    min_years: int,
+    threshold: float | None,
+) -> xr.DataArray:
+    with open_netcdf(path) as dataset:
+        features = seasonal_time_features(
+            dataset[variable],
+            wet_months=wet_months,
+            dry_months=dry_months,
+            min_observations_per_year=min_observations_per_year,
+            min_years=min_years,
+            exceedance_threshold=threshold,
+        )
+    return features[feature].load()
 
 
 @st.cache_data(show_spinner=False)
@@ -1023,25 +1067,32 @@ def _risk_layer_controls(
     selection: dict[Path, tuple[str, ...]],
     chosen: object,
     date_options: list,
+    *,
+    key_prefix: str | None = None,
+    label_prefix: str | None = None,
+    include_weight: bool = True,
+    seasonal_months: dict | None = None,
 ) -> dict | None:
+    key_prefix = key_prefix or f"risk_{index}"
+    label_prefix = label_prefix or f"Layer {index + 1}"
     with st.container(border=True):
         product = st.selectbox(
-            f"Layer {index + 1} product",
+            f"{label_prefix} product",
             datasets,
             format_func=lambda path: path.name,
-            key=f"risk_{index}_product",
+            key=f"{key_prefix}_product",
         )
         files = discover_dataset_variables(product)
         names = _risk_variables(files, selection.get(product))
         if not names:
             st.warning(f"No usable variables in {product.name}.")
             return None
-        variable_key = f"risk_{index}_variable"
+        variable_key = f"{key_prefix}_variable"
         current = st.session_state.get(variable_key)
         if current not in names:
             current = names[0]
         variable = st.selectbox(
-            f"Layer {index + 1} variable",
+            f"{label_prefix} variable",
             names,
             index=names.index(current),
             key=variable_key,
@@ -1057,90 +1108,169 @@ def _risk_layer_controls(
         months = None
         percentile = None
         start = end = None
+        temporal_method = "aggregation"
+        feature = None
+        min_observations_per_year = 3
+        min_years = 3
+        threshold = None
         if temporal:
-            window = st.selectbox(
-                f"Layer {index + 1} window",
-                list(WINDOWS),
-                format_func=lambda key: WINDOWS[key],
-                key=f"risk_{index}_window",
+            methods = ["aggregation"]
+            if seasonal_months is not None:
+                methods.append("seasonal_feature")
+            temporal_method = st.selectbox(
+                f"{label_prefix} temporal method",
+                methods,
+                format_func=lambda key: (
+                    "Seasonal feature" if key == "seasonal_feature" else "Window aggregation"
+                ),
+                key=f"{key_prefix}_temporal_method",
             )
-            if window == "browser_date":
-                st.caption(f"Exact slice at the browser date: {chosen}")
-            else:
-                statistic = st.selectbox(
-                    f"Layer {index + 1} statistic",
-                    list(STATISTICS),
-                    format_func=lambda key: STATISTICS[key],
-                    key=f"risk_{index}_statistic",
+            if temporal_method == "seasonal_feature":
+                season = st.selectbox(
+                    f"{label_prefix} season",
+                    ("dry", "wet"),
+                    format_func=lambda key: f"{key.title()} season",
+                    key=f"{key_prefix}_feature_season",
                 )
-                if statistic == "percentile":
-                    percentile = float(
+                feature_statistic = st.selectbox(
+                    f"{label_prefix} feature",
+                    (
+                        "median",
+                        "iqr",
+                        "sen_slope_per_year",
+                        "valid_years",
+                        "valid_observations",
+                        "exceedance_fraction",
+                    ),
+                    format_func=lambda key: {
+                        "median": "Median of annual composites",
+                        "iqr": "Interquartile range across years",
+                        "sen_slope_per_year": "Sen's slope per year",
+                        "valid_years": "Valid seasonal years",
+                        "valid_observations": "Valid monthly observations",
+                        "exceedance_fraction": "Fraction above index threshold",
+                    }[key],
+                    key=f"{key_prefix}_feature_statistic",
+                )
+                feature = f"{season}_{feature_statistic}"
+                window = "seasonal_feature"
+                statistic = "seasonal_feature"
+                if feature_statistic == "exceedance_fraction":
+                    threshold = float(
                         st.number_input(
-                            f"Layer {index + 1} percentile",
-                            min_value=0.0,
-                            max_value=100.0,
-                            value=50.0,
-                            step=1.0,
-                            key=f"risk_{index}_percentile",
+                            f"{label_prefix} raw index threshold",
+                            value=0.0,
+                            key=f"{key_prefix}_feature_threshold",
                         )
                     )
-            if window == "rolling":
-                months = int(
+                min_observations_per_year = int(
                     st.number_input(
-                        f"Layer {index + 1} rolling window (months)",
+                        f"{label_prefix} minimum observations per year",
                         min_value=1,
-                        max_value=240,
-                        value=24,
-                        step=1,
-                        key=f"risk_{index}_months",
+                        max_value=12,
+                        value=3,
+                        key=f"{key_prefix}_feature_min_observations",
                     )
                 )
-            if window == "date_range":
-                window_columns = st.columns(2)
-                start = window_columns[0].selectbox(
-                    f"Layer {index + 1} window start",
-                    date_options,
-                    index=0,
-                    format_func=str,
-                    key=f"risk_{index}_start",
+                min_years = int(
+                    st.number_input(
+                        f"{label_prefix} minimum valid years",
+                        min_value=1,
+                        max_value=10,
+                        value=3,
+                        key=f"{key_prefix}_feature_min_years",
+                    )
                 )
-                end = window_columns[1].selectbox(
-                    f"Layer {index + 1} window end",
-                    date_options,
-                    index=len(date_options) - 1,
-                    format_func=str,
-                    key=f"risk_{index}_end",
+                st.caption(
+                    f"CHIRPS wet months: {seasonal_months['wet_months']}; dry months: "
+                    f"{seasonal_months['dry_months']}."
                 )
-            if window in {"rolling", "calendar_year"}:
-                summary_options = [key for key in SUMMARIES if key != "value"]
-                summary_key = f"risk_{index}_summary"
-                if st.session_state.get(summary_key) not in summary_options:
-                    st.session_state[summary_key] = summary_options[0]
-                summary = st.selectbox(
-                    f"Layer {index + 1} summary across windows",
-                    summary_options,
-                    format_func=lambda key: SUMMARIES[key],
-                    key=summary_key,
+            else:
+                window = st.selectbox(
+                    f"{label_prefix} window",
+                    list(WINDOWS),
+                    format_func=lambda key: WINDOWS[key],
+                    key=f"{key_prefix}_window",
                 )
+                if window == "browser_date":
+                    st.caption(f"Exact slice at the browser date: {chosen}")
+                else:
+                    statistic = st.selectbox(
+                        f"{label_prefix} statistic",
+                        list(STATISTICS),
+                        format_func=lambda key: STATISTICS[key],
+                        key=f"{key_prefix}_statistic",
+                    )
+                    if statistic == "percentile":
+                        percentile = float(
+                            st.number_input(
+                                f"{label_prefix} percentile",
+                                min_value=0.0,
+                                max_value=100.0,
+                                value=50.0,
+                                step=1.0,
+                                key=f"{key_prefix}_percentile",
+                            )
+                        )
+                if window == "rolling":
+                    months = int(
+                        st.number_input(
+                            f"{label_prefix} rolling window (months)",
+                            min_value=1,
+                            max_value=240,
+                            value=24,
+                            step=1,
+                            key=f"{key_prefix}_months",
+                        )
+                    )
+                if window == "date_range":
+                    window_columns = st.columns(2)
+                    start = window_columns[0].selectbox(
+                        f"{label_prefix} window start",
+                        date_options,
+                        index=0,
+                        format_func=str,
+                        key=f"{key_prefix}_start",
+                    )
+                    end = window_columns[1].selectbox(
+                        f"{label_prefix} window end",
+                        date_options,
+                        index=len(date_options) - 1,
+                        format_func=str,
+                        key=f"{key_prefix}_end",
+                    )
+                if window in {"rolling", "calendar_year"}:
+                    summary_options = [key for key in SUMMARIES if key != "value"]
+                    summary_key = f"{key_prefix}_summary"
+                    if st.session_state.get(summary_key) not in summary_options:
+                        st.session_state[summary_key] = summary_options[0]
+                    summary = st.selectbox(
+                        f"{label_prefix} summary across windows",
+                        summary_options,
+                        format_func=lambda key: SUMMARIES[key],
+                        key=summary_key,
+                    )
         else:
             st.caption("Static raster: no date reduction.")
         invert = st.checkbox(
-            "Lower values mean higher risk", key=f"risk_{index}_invert"
+            "Lower values mean higher risk", key=f"{key_prefix}_invert"
         )
         scaling = st.selectbox(
-            "Scale",
+            f"{label_prefix} scale",
             list(SCALINGS),
             format_func=lambda key: SCALINGS[key],
-            key=f"risk_{index}_scaling",
+            key=f"{key_prefix}_scaling",
         )
-        weight = st.number_input(
-            "Weight",
-            min_value=0.0,
-            max_value=10.0,
-            value=0.5,
-            step=0.1,
-            key=f"risk_{index}_weight",
-        )
+        weight = 1.0
+        if include_weight:
+            weight = st.number_input(
+                f"{label_prefix} weight",
+                min_value=0.0,
+                max_value=10.0,
+                value=0.5,
+                step=0.1,
+                key=f"{key_prefix}_weight",
+            )
     return {
         "product": product,
         "path": path,
@@ -1153,6 +1283,11 @@ def _risk_layer_controls(
         "percentile": percentile,
         "start": start,
         "end": end,
+        "temporal_method": temporal_method,
+        "feature": feature,
+        "min_observations_per_year": min_observations_per_year,
+        "min_years": min_years,
+        "threshold": threshold,
         "invert": bool(invert),
         "scaling": scaling,
         "weight": float(weight),
@@ -1187,7 +1322,9 @@ def _risk_formula(
 ) -> str:
     terms = []
     for spec in specs:
-        if spec["window"] == "static":
+        if spec.get("temporal_method") == "seasonal_feature":
+            source = f"{spec['feature']}({spec['variable']})"
+        elif spec["window"] == "static":
             source = spec["variable"]
         elif spec["window"] == "browser_date":
             source = f"{spec['variable']}({selected_date})"
@@ -1207,46 +1344,101 @@ def _risk_formula(
     return formula
 
 
+def _stratified_risk_formula(
+    stratified: dict, selected_date: object | None
+) -> str:
+    return "\n".join(
+        f"{item['label']}: "
+        + (
+            _risk_formula(item["specs"], selected_date)
+            if item["included"] and item["specs"]
+            else "excluded"
+        )
+        for item in stratified["classes"]
+    )
+
+
 def _risk_recipe(
     specs: list[dict],
     selected_date: object | None,
+    stratified: dict | None = None,
 ) -> str:
+    def layer_recipe(spec: dict) -> dict:
+        return {
+            "product": str(spec["product"]),
+            "variable": spec["variable"],
+            "statistic": spec["statistic"],
+            "window": spec["window"],
+            "summary": spec["summary"],
+            **(
+                {"months": spec["months"]}
+                if spec["window"] == "rolling"
+                else {}
+            ),
+            **(
+                {"percentile": spec["percentile"]}
+                if spec["statistic"] == "percentile"
+                else {}
+            ),
+            **(
+                {"start": str(spec["start"]), "end": str(spec["end"])}
+                if spec["window"] == "date_range"
+                else {}
+            ),
+            **(
+                {"date": str(selected_date)}
+                if spec["window"] == "browser_date"
+                else {}
+            ),
+            **(
+                {
+                    "temporal_method": "seasonal_feature",
+                    "feature": spec["feature"],
+                    "min_observations_per_year": spec[
+                        "min_observations_per_year"
+                    ],
+                    "min_years": spec["min_years"],
+                    **(
+                        {"exceedance_threshold": spec["threshold"]}
+                        if spec["threshold"] is not None
+                        else {}
+                    ),
+                }
+                if spec.get("temporal_method") == "seasonal_feature"
+                else {}
+            ),
+            "invert": spec["invert"],
+            "scaling": spec["scaling"],
+            "weight": spec["weight"],
+        }
+
+    if stratified is not None:
+        recipe = {
+            "combine": "class_stratified_weighted_sum",
+            "weights_normalized": True,
+            "classification": stratified["classification"],
+            "classification_date": str(selected_date),
+            **(
+                {"season_definition": stratified["season_definition"]}
+                if stratified.get("season_definition") is not None
+                else {}
+            ),
+            "classes": [
+                {
+                    "source_code": item["source_code"],
+                    "label": item["label"],
+                    "included": item["included"],
+                    "layers": [layer_recipe(spec) for spec in item["specs"]],
+                }
+                for item in stratified["classes"]
+            ],
+        }
+        return yaml.safe_dump(recipe, sort_keys=False)
+
     recipe = {
         "combine": "weighted_sum",
         "weights_normalized": True,
-        "layers": [
-            {
-                "product": str(spec["product"]),
-                "variable": spec["variable"],
-                "statistic": spec["statistic"],
-                "window": spec["window"],
-                "summary": spec["summary"],
-                **(
-                    {"months": spec["months"]}
-                    if spec["window"] == "rolling"
-                    else {}
-                ),
-                **(
-                    {"percentile": spec["percentile"]}
-                    if spec["statistic"] == "percentile"
-                    else {}
-                ),
-                **(
-                    {"start": str(spec["start"]), "end": str(spec["end"])}
-                    if spec["window"] == "date_range"
-                    else {}
-                ),
-                **(
-                    {"date": str(selected_date)}
-                    if spec["window"] == "browser_date"
-                    else {}
-                ),
-                "invert": spec["invert"],
-                "scaling": spec["scaling"],
-                "weight": spec["weight"],
-            }
-            for spec in specs
-        ],
+        "layers": [layer_recipe(spec) for spec in specs],
     }
     if selected_date is not None:
         recipe["selected_date"] = str(selected_date)
@@ -1455,6 +1647,7 @@ def _render_risk_map(
     selected_date: object | None,
     scatter_classification: Classification | None,
     chosen: object,
+    stratified: dict | None = None,
 ) -> None:
     values = np.asarray(result.values, dtype=float)
     finite = np.isfinite(values)
@@ -1494,12 +1687,14 @@ def _render_risk_map(
             width="stretch",
             key="risk_histogram",
         )
-    recipe = _risk_recipe(specs, selected_date)
+    recipe = _risk_recipe(specs, selected_date, stratified)
     st.markdown("**Formula**")
-    st.code(
-        _risk_formula(specs, selected_date),
-        language="text",
+    formula = (
+        _stratified_risk_formula(stratified, selected_date)
+        if stratified is not None
+        else _risk_formula(specs, selected_date)
     )
+    st.code(formula, language="text")
     st.download_button(
         "Download recipe YAML",
         recipe,
@@ -1524,13 +1719,20 @@ def _render_risk_map(
             class_codes = np.asarray(codes.values).ravel()
             class_styles = scatter_classification.styles
             class_label = scatter_classification.label
-    _render_correlations(
-        layers,
-        _risk_layer_labels(specs),
-        class_codes,
-        class_styles,
-        class_label,
-    )
+    if stratified is None:
+        _render_correlations(
+            layers,
+            _risk_layer_labels(specs),
+            class_codes,
+            class_styles,
+            class_label,
+        )
+    else:
+        st.caption(
+            "Each class uses its own selected layers, directions, scaling and weights. "
+            "Min-max scaling is calculated within each class. Classes with no included "
+            "rule remain blank."
+        )
     st.caption(
         "Each layer is reduced by its own statistic and window, then inverted and scaled. "
         "Weights are normalized. The result is a heuristic index, not a calibrated "
@@ -2352,43 +2554,246 @@ else:
                 )
 
 st.divider()
-st.subheader("Risk map · weighted layers")
+st.subheader("Risk map")
 with st.expander("Build a risk map", expanded=False):
     st.caption(
-        "Pick one or more layers, adding as many as you need. Each temporal layer combines a "
-        "statistic (min, mean, median, max, percentile or integral) with a window (entire "
-        "series, date window, browser date, rolling months or calendar year). Rolling and "
-        "calendar-year windows are then summarized across windows. Layers are optionally "
-        "inverted, scaled to [0, 1], then combined with weights. Static rasters such as HAND "
+        "Build a weighted overlay, or define separate layer equations by land-cover class. "
+        "Temporal layers can use the existing window reducers; static rasters such as HAND "
         "need no aggregation."
     )
 
-    def _add_risk_layer() -> None:
-        st.session_state["risk_layer_count"] += 1
+    risk_mode = st.selectbox(
+        "Risk construction",
+        ("Weighted layers", "By land-cover class"),
+        key="risk_mode",
+    )
+    risk_specs: list[dict] = []
+    stratified: dict | None = None
+    stratified_rules: dict[int, dict[str, list]] = {}
+    class_specs: list[dict] = []
+    valid_weights = False
+    seasonal_months = None
 
-    st.session_state.setdefault("risk_layer_count", 2)
-    risk_specs = [
-        spec
-        for spec in (
-            _risk_layer_controls(
-                index, selected_datasets, selection, chosen, date_options
+    def _add_risk_layer_count(key: str) -> None:
+        st.session_state[key] += 1
+
+    if risk_mode == "Weighted layers":
+        st.session_state.setdefault("risk_layer_count", 2)
+        risk_specs = [
+            spec
+            for spec in (
+                _risk_layer_controls(
+                    index, selected_datasets, selection, chosen, date_options
+                )
+                for index in range(st.session_state["risk_layer_count"])
             )
-            for index in range(st.session_state["risk_layer_count"])
+            if spec is not None
+        ]
+        st.button(
+            "+ Add layer",
+            key="risk_add_layer",
+            on_click=_add_risk_layer_count,
+            args=("risk_layer_count",),
+            help="Append another layer to the weighted sum.",
         )
-        if spec is not None
-    ]
-    st.button(
-        "+ Add layer",
-        key="risk_add_layer",
-        on_click=_add_risk_layer,
-        help="Append another layer to the weighted sum.",
-    )
+        selected_date = (
+            chosen
+            if any(spec["window"] == "browser_date" for spec in risk_specs)
+            else None
+        )
+        total_weight = sum(spec["weight"] for spec in risk_specs)
+        valid_weights = total_weight > 0
+    else:
+        selected_date = chosen
+        risk_classifications = [
+            item for item in classifications if item.kind == "categorical"
+        ]
+        if not risk_classifications:
+            st.warning("Select a categorical land-cover raster before building a stratified map.")
+            risk_classification = None
+        else:
+            labels = [item.label for item in risk_classifications]
+            current = st.session_state.get("risk_classification")
+            if current not in labels:
+                current = labels[0]
+            chosen_label = st.selectbox(
+                "Land-cover classification",
+                labels,
+                index=labels.index(current),
+                key="risk_classification",
+            )
+            risk_classification = next(
+                item for item in risk_classifications if item.label == chosen_label
+            )
+            rainfall_sources = []
+            for dataset_path in selected_datasets:
+                if "chirps" not in dataset_path.name.lower():
+                    continue
+                for variable_name, variable_path in discover_dataset_variables(
+                    dataset_path
+                ).items():
+                    if not any(
+                        term in variable_name.lower()
+                        for term in ("precip", "rain")
+                    ):
+                        continue
+                    file_stat = variable_path.stat()
+                    file_signature = (file_stat.st_mtime_ns, file_stat.st_size)
+                    if _is_temporal(str(variable_path), variable_name, file_signature):
+                        rainfall_sources.append(
+                            (dataset_path, variable_name, variable_path, file_signature)
+                        )
+            seasonal_months = None
+            season_source = None
+            if rainfall_sources and st.checkbox(
+                "Derive seasons from CHIRPS precipitation",
+                value=True,
+                key="risk_use_chirps_seasons",
+                help="The wet season is the contiguous window with the highest mean monthly "
+                "rainfall total; remaining calendar months are the dry season.",
+            ):
+                source_options = [
+                    (item[0], item[1]) for item in rainfall_sources
+                ]
+                current_source = st.session_state.get("risk_season_source")
+                if current_source not in source_options:
+                    current_source = source_options[0]
+                chosen_source = st.selectbox(
+                    "Rainfall product · variable",
+                    source_options,
+                    index=source_options.index(current_source),
+                    format_func=lambda source: f"{source[0].name} · {source[1]}",
+                    key="risk_season_source",
+                )
+                source_dataset, source_variable = chosen_source
+                source_record = next(
+                    item
+                    for item in rainfall_sources
+                    if item[:2] == chosen_source
+                )
+                wet_month_count = int(
+                    st.number_input(
+                        "Wet-season length (months)",
+                        min_value=1,
+                        max_value=11,
+                        value=6,
+                        key="risk_wet_month_count",
+                    )
+                )
+                try:
+                    seasonal_months = _cached_risk_seasons(
+                        str(source_record[2]),
+                        source_variable,
+                        source_record[3],
+                        wet_month_count,
+                    )
+                    season_source = {
+                        "product": str(source_dataset),
+                        "variable": source_variable,
+                        **seasonal_months,
+                        "wet_month_count": wet_month_count,
+                    }
+                    st.caption(
+                        f"CHIRPS climatology {seasonal_months['start']} to "
+                        f"{seasonal_months['end']} · wet months "
+                        f"{seasonal_months['wet_months']} · dry months "
+                        f"{seasonal_months['dry_months']}."
+                    )
+                except ValueError as error:
+                    st.warning(f"Could not derive seasons from rainfall: {error}")
+            else:
+                st.info(
+                    "Seasonal feature controls are unavailable until a temporal precipitation "
+                    "variable is selected."
+                )
+            st.caption(
+                "Class codes are read at the selected browser date. Each class gets its own "
+                "layer list, transforms and weights; unconfigured classes remain blank."
+            )
+            classes = []
+            included_weights_valid = True
+            for class_index, (source_code, class_label, _) in enumerate(
+                risk_classification.styles
+            ):
+                with st.expander(class_label, expanded=class_index == 0):
+                    included = st.checkbox(
+                        f"Include {class_label}",
+                        value=True,
+                        key=f"risk_class_{class_index}_included",
+                    )
+                    count_key = f"risk_class_{class_index}_layer_count"
+                    st.session_state.setdefault(count_key, 1)
+                    specs = [
+                        spec
+                        for layer_index in range(st.session_state[count_key])
+                        if (
+                            spec := _risk_layer_controls(
+                                layer_index,
+                                selected_datasets,
+                                selection,
+                                chosen,
+                                date_options,
+                                key_prefix=f"risk_class_{class_index}_{layer_index}",
+                                label_prefix=f"{class_label} · layer {layer_index + 1}",
+                                include_weight=False,
+                                seasonal_months=seasonal_months,
+                            )
+                        )
+                        is not None
+                    ]
+                    st.button(
+                        f"+ Add layer to {class_label}",
+                        key=f"risk_class_{class_index}_add_layer",
+                        on_click=_add_risk_layer_count,
+                        args=(count_key,),
+                    )
+                    for layer_index, spec in enumerate(specs):
+                        spec["weight"] = float(
+                            st.number_input(
+                                f"{class_label} · layer {layer_index + 1} weight",
+                                min_value=0.0,
+                                max_value=10.0,
+                                value=1.0,
+                                step=0.1,
+                                key=f"risk_class_{class_index}_{layer_index}_weight",
+                            )
+                        )
+                    weights_valid = bool(specs) and sum(
+                        spec["weight"] for spec in specs
+                    ) > 0
+                    if included and not weights_valid:
+                        included_weights_valid = False
+                    classes.append(
+                        {
+                            "code": class_index,
+                            "source_code": source_code,
+                            "label": class_label,
+                            "included": included,
+                            "specs": specs,
+                        }
+                    )
+            stratified = {
+                "classification": risk_classification.label,
+                "date": str(chosen),
+                "classes": classes,
+                "season_definition": season_source,
+            }
+            for item in classes:
+                specs = item["specs"]
+                if not item["included"] or not specs:
+                    continue
+                class_specs.extend(specs)
+                stratified_rules[item["code"]] = {
+                    "layers": [],
+                    "weights": [spec["weight"] for spec in specs],
+                    "inversions": [spec["invert"] for spec in specs],
+                    "scalings": [spec["scaling"] for spec in specs],
+                }
+            risk_specs = class_specs
+            valid_weights = bool(stratified_rules) and included_weights_valid
+            if not included_weights_valid:
+                st.warning("Each included class needs at least one layer with positive weight.")
 
-    selected_date = (
-        chosen
-        if any(spec["window"] == "browser_date" for spec in risk_specs)
-        else None
-    )
     bad_windows = [
         spec
         for spec in risk_specs
@@ -2415,21 +2820,35 @@ with st.expander("Build a risk map", expanded=False):
             (item for item in classifications if item.label == colour_label), None
         )
 
-    total_weight = sum(spec["weight"] for spec in risk_specs)
     if bad_windows:
         st.warning("A date window starts after its end.")
-    if total_weight <= 0:
+    if not valid_weights:
         st.warning("Give at least one layer a positive weight.")
-    ready = len(risk_specs) >= 1 and total_weight > 0 and not bad_windows
+    ready = len(risk_specs) >= 1 and valid_weights and not bad_windows
     build = st.button(
         "Build risk map", type="primary", key="risk_build", disabled=not ready
     )
 
     if build:
         try:
-            layers = []
-            for spec in risk_specs:
-                values = _cached_risk_values(
+            def _build_layer(spec: dict) -> xr.DataArray:
+                if spec.get("temporal_method") == "seasonal_feature":
+                    if seasonal_months is None:
+                        raise ValueError(
+                            "seasonal features need a derived wet/dry season definition"
+                        )
+                    return _cached_seasonal_feature(
+                        str(spec["path"]),
+                        spec["variable"],
+                        spec["signature"],
+                        spec["feature"],
+                        tuple(seasonal_months["wet_months"]),
+                        tuple(seasonal_months["dry_months"]),
+                        spec["min_observations_per_year"],
+                        spec["min_years"],
+                        spec["threshold"],
+                    )
+                return _cached_risk_values(
                     str(spec["path"]),
                     spec["variable"],
                     spec["signature"],
@@ -2442,24 +2861,44 @@ with st.expander("Build a risk map", expanded=False):
                     spec["months"],
                     spec["percentile"],
                 )
-                if spec["invert"]:
-                    values = invert_values(values)
-                layers.append(scale_values(values, spec["scaling"]))
-            reference = layers[0]
-            aligned = [
-                reference,
-                *(align_to(reference, layer) for layer in layers[1:]),
-            ]
-            result = weighted_sum(
-                aligned, [spec["weight"] for spec in risk_specs]
-            )
+
+            if risk_mode == "Weighted layers":
+                layers = []
+                for spec in risk_specs:
+                    values = _build_layer(spec)
+                    if spec["invert"]:
+                        values = invert_values(values)
+                    layers.append(scale_values(values, spec["scaling"]))
+                reference = layers[0]
+                aligned = [
+                    reference,
+                    *(align_to(reference, layer) for layer in layers[1:]),
+                ]
+                result = weighted_sum(
+                    aligned, [spec["weight"] for spec in risk_specs]
+                )
+            else:
+                for item in stratified["classes"]:
+                    if not item["included"]:
+                        continue
+                    stratified_rules[item["code"]]["layers"] = [
+                        _build_layer(spec) for spec in item["specs"]
+                    ]
+                reference = next(
+                    iter(stratified_rules.values())
+                )["layers"][0]
+                class_codes = _cached_class_codes(risk_classification, str(chosen))
+                class_codes = align_to(reference, class_codes.astype(float), method="nearest")
+                result = class_stratified_sum(class_codes, stratified_rules)
+                layers = [reference]
             result.name = "risk"
             result.attrs = {}
             st.session_state["risk_map_state"] = {
                 "result": result,
                 "specs": risk_specs,
-                "layers": aligned,
+                "layers": layers,
                 "selected_date": selected_date,
+                "stratified": stratified if risk_mode != "Weighted layers" else None,
             }
         except ValueError as error:
             st.warning(str(error))
@@ -2482,6 +2921,7 @@ with st.expander("Build a risk map", expanded=False):
                 state.get("selected_date"),
                 scatter_classification,
                 chosen,
+                state.get("stratified"),
             )
     else:
         st.caption(
