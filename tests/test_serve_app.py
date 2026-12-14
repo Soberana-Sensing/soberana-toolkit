@@ -114,7 +114,7 @@ def test_app_one_plot_switches_to_temporal_product(project):
         "NDVI by SCL class · s2_l2a_monthly",
         "Pixel pairs · 2024-01-01",
         "Time series analysis · AOI",
-        "Risk map",
+        "Risk map · weighted layers",
         "Variables",
     ]
     assert not app.warning
@@ -655,95 +655,6 @@ def test_app_builds_a_weighted_risk_map(project):
     assert "mean(NDVI; full series)" in code
     assert "elevation" in code
     assert any("Layer correlation" in block.value for block in app.markdown)
-
-
-def test_app_builds_class_stratified_risk_with_separate_layer_rules(project):
-    landcover = project / "data" / "derived" / "landcover"
-    landcover.mkdir()
-    codes = np.array([[1.0, 1.0, 2.0, 2.0], [1.0, 1.0, 2.0, 2.0], [3.0] * 4])
-    xr.DataArray(
-        codes,
-        dims=("y", "x"),
-        coords={"y": Y, "x": X},
-        name="cover",
-        attrs={"legend": "1=bare;2=crop;3=water"},
-    ).to_dataset().rio.write_crs("EPSG:32628").to_netcdf(landcover / "cover.nc")
-
-    app = run_app()
-    app.selectbox(key="risk_mode").select("By land-cover class").run()
-    app.selectbox(key="risk_classification").select("landcover").run()
-    app.selectbox(key="risk_class_0_0_product").select(
-        Path("data/derived/s2_l2a_monthly")
-    ).run()
-    app.selectbox(key="risk_class_0_0_variable").select("NDVI").run()
-    app.checkbox(key="risk_class_2_included").uncheck().run()
-    app.button(key="risk_build").click().run()
-
-    assert not app.exception, [e.value for e in app.exception]
-    assert "class_stratified_weighted_sum" in "\n".join(
-        block.value for block in app.get("code")
-    )
-    assert "bare" in "\n".join(block.value for block in app.get("code"))
-    assert "crop" in "\n".join(block.value for block in app.get("code"))
-    assert "water" in "\n".join(block.value for block in app.get("code"))
-    assert any("Mean risk" == metric.label for metric in app.metric)
-
-
-def test_app_uses_chirps_to_build_seasonal_risk_features(project):
-    times = np.arange("2016-01-01", "2026-01-01", dtype="datetime64[M]")
-    monthly_rain = np.array([10.0] * 12)
-    monthly_rain[6:] = 100.0
-    rain = monthly_rain[times.astype("datetime64[M]").astype(int) % 12]
-    rainfall = project / "data" / "derived" / "chirps_monthly"
-    rainfall.mkdir()
-    write_monthly(
-        rainfall / "precipitation.nc",
-        "precipitation",
-        np.broadcast_to(rain[:, None, None], (times.size, Y.size, X.size)),
-        {"units": "mm"},
-        times=times,
-    )
-    index_values = np.broadcast_to(
-        np.arange(times.size, dtype=float)[:, None, None], (times.size, Y.size, X.size)
-    )
-    write_monthly(
-        project / "data" / "derived" / "s2_l2a_monthly" / "CRSI.nc",
-        "CRSI",
-        index_values,
-        times=times,
-    )
-    landcover = project / "data" / "derived" / "landcover"
-    landcover.mkdir()
-    codes = np.array([[1.0, 1.0, 2.0, 2.0]] * Y.size)
-    xr.DataArray(
-        codes,
-        dims=("y", "x"),
-        coords={"y": Y, "x": X},
-        name="cover",
-        attrs={"legend": "1=bare;2=crop"},
-    ).to_dataset().rio.write_crs("EPSG:32628").to_netcdf(landcover / "cover.nc")
-
-    app = run_app()
-    app.selectbox(key="risk_mode").select("By land-cover class").run()
-    app.selectbox(key="risk_classification").select("landcover").run()
-    app.selectbox(key="risk_class_0_0_product").select(
-        Path("data/derived/s2_l2a_monthly")
-    ).run()
-    app.selectbox(key="risk_class_0_0_variable").select("CRSI").run()
-    app.selectbox(key="risk_class_0_0_temporal_method").select(
-        "seasonal_feature"
-    ).run()
-    app.selectbox(key="risk_class_0_0_feature_statistic").select(
-        "sen_slope_per_year"
-    ).run()
-    app.button(key="risk_build").click().run()
-
-    assert not app.exception, [e.value for e in app.exception]
-    code = "\n".join(block.value for block in app.get("code"))
-    assert "dry_sen_slope_per_year(CRSI)" in code
-    assert "season_definition:" in code
-    assert "wet_months:" in code
-    assert "2016-01-01" in code and "2025-12-01" in code
 
 
 def test_app_risk_map_flags_a_constant_layer(project):
