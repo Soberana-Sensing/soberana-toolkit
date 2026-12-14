@@ -1,8 +1,9 @@
-# Risk maps from raster layers
+# Risk maps from weighted raster layers
 
-The browser's **Risk map** section combines raster layers into one index. It supports a general
-weighted overlay and a land-cover-stratified overlay, for exploratory work such as a salinity-risk
-sketch using vegetation indices, HAND, rainfall, or other products in `data/derived`.
+The browser's **Risk map · weighted layers** section combines one or more raster layers into
+one index. It is meant for exploratory overlays such as a salinity-risk sketch: a vegetation
+index reduced over a multi-year window, HAND, rainfall, or any other product in
+`data/derived`.
 
 The result is a **heuristic index**, not a calibrated prediction. Weighted overlays express a
 hypothesis about which layers matter and in which direction. Turning the index into an actual
@@ -95,27 +96,8 @@ risk layer should invert it: higher CRSI means healthier canopy and lower risk.
 
 ## Browser use
 
-1. Open **Risk map** and expand **Build a risk map**.
-2. Choose **Weighted layers** for one shared equation, or **By land-cover class** for separate
-   equations by class. A class raster must be selected in the browser's product/variable list.
-3. In stratified mode, choose a categorical classification and include the desired classes. SCL
-   fractions are not offered as land-cover classifications. Each included class starts with its
-   own layer; add more layers to that class as needed. Classes left unchecked or without a rule
-   remain blank. The categorical map is read at the selected browser date.
-4. For a temporal layer in stratified mode, choose **Window aggregation** or **Seasonal feature**.
-   The latter is enabled when a monthly CHIRPS precipitation variable is available. It derives wet
-   months from the selected precipitation raster's monthly climatology: the wet season is the
-   contiguous window with the greatest mean monthly rainfall total, and the remaining months are
-   dry. Its length defaults to six months and is configurable. With the `monthly_2016_2025`
-   timeline, the CHIRPS input spans 2016-01-01 to 2025-12-01.
-5. Seasonal features include annual-composite median, interannual IQR, Sen's slope per year,
-   valid seasonal years, valid monthly observations, and optional fraction of observations above a
-   raw index threshold. The minimum valid months per year and minimum valid years are configurable.
-   Threshold frequency is an index summary, not a probability of measured salinity.
-6. Each class layer has independent direction, scaling and weight. Min-max scaling is calculated
-   within that class. Weights are normalized within each class, and all selected layers must be
-   finite for a pixel to receive that class's score.
-7. In weighted mode, for each layer choose:
+1. Open **Risk map · weighted layers** and expand **Build a risk map**.
+2. For each layer choose:
    - product and variable
    - statistic (temporal variables only)
    - window, including **Rolling window (months)** with its length, or **Date window** with
@@ -124,30 +106,25 @@ risk layer should invert it: higher CRSI means healthier canopy and lower risk.
    - whether lower values mean higher risk
    - scaling
    - weight
-   Press **+ Add layer** to append another layer. In stratified mode, add layers inside the
-   relevant class panel instead.
-8. Optionally colour the scatter plot by a class source. The class options follow the class
+   Press **+ Add layer** to append another one; layers are added in the weighted sum.
+3. Optionally colour the scatter plot by a class source. The class options follow the class
    variables selected in the sidebar, so a selected `geosenegal_occsol` map can provide its
    land-cover classes. Binary masks such as channel/not-channel and valid/invalid are not offered
    as class sources. The class map is read at the date selected in the sidebar; the risk map is
    not restricted.
-9. Press **Build risk map**. The section shows the map, its distribution, coverage counts, the
-   formula, and offers the recipe as YAML. Weighted mode also shows the layer correlation matrix
-   and scatter plots.
+4. Press **Build risk map**. The section shows the map, its distribution, coverage counts, the
+   formula, the layer correlation matrix and scatter plots, and offers the recipe as YAML.
 
-The weighted-mode formula is shown in pipeline order, for example:
+The formula is shown in pipeline order, for example:
 
 ```
 0.60 * minmax(-AUC(CRSI; rolling 24 months) -> max) + 0.40 * minmax(-HAND)
 ```
 
-Stratified mode shows one formula per class. Its YAML recipe records the classification source
-and date, season definition if used, and each class's selected layers and settings.
-
 ## Correlation between layers
 
-In weighted mode, once two or more layers are built, the section reports Pearson `r` for every
-pair on pixels that are finite in every layer, plus a scatter matrix of those same pixels. A pair with
+Once two or more layers are built, the section reports Pearson `r` for every pair on pixels
+that are finite in every layer, plus a scatter matrix of those same pixels. A pair with
 `|r| >= 0.7` is flagged: strongly correlated layers carry little independent signal, so their
 weights double-count the same information. Correlation uses the reduced, inverted and scaled
 layers actually combined; min-max scaling does not change `r`, and inversion only flips its
@@ -199,8 +176,6 @@ and turning the recipe into a CLI job are deliberate later steps.
 - Strict coverage: a pixel must be valid in every layer.
 - Weights are assumptions, not fitted coefficients. Changing them changes the map; the recipe
   records what was used so a result can be explained later.
-- The CHIRPS-derived wet/dry split is a rainfall-climatology convenience, not a calibrated
-  hydrological season model. Review the detected months before interpreting seasonal features.
 - `browser_date` makes the chosen slice time-aware, but it does not make the weighted index
   calibrated. A monthly proxy frequency is a fraction of rule detections, not a probability of
   measured soil salinity.

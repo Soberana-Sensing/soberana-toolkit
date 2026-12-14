@@ -6,15 +6,12 @@ import xarray as xr
 from soberana_toolkit.serve.risk import (
     aggregate_time,
     align_to,
-    class_stratified_sum,
     common_samples,
     invert_values,
     pairwise_correlations,
-    precipitation_seasons,
     reduce_time,
     same_grid,
     scale_values,
-    seasonal_time_features,
     weighted_sum,
 )
 
@@ -52,85 +49,6 @@ def test_maximum_uses_the_full_series():
     assert reduced.dims == ("y", "x")
     assert reduced.values[0, 0] == values[3, 0, 0]
     assert str(reduced.rio.crs) == "EPSG:32628"
-
-
-def test_precipitation_seasons_finds_the_wettest_contiguous_months():
-    times = np.arange("2016-01-01", "2026-01-01", dtype="datetime64[M]")
-    monthly_totals = np.array([10.0] * 12)
-    monthly_totals[[7, 8, 9, 10, 11, 0]] = 100.0
-    values = np.broadcast_to(monthly_totals[times.astype("datetime64[M]").astype(int) % 12, None, None],
-                             (times.size, 2, 2))
-    precipitation = _raster(values, times=times)
-
-    wet, dry = precipitation_seasons(precipitation, wet_month_count=6)
-
-    assert wet == (8, 9, 10, 11, 12, 1)
-    assert dry == (2, 3, 4, 5, 6, 7)
-
-
-def test_seasonal_time_features_summarize_annual_medians_and_trends():
-    times = np.arange("2016-01-01", "2026-01-01", dtype="datetime64[M]")
-    year_values = times.astype("datetime64[Y]").astype(int) + 1970 - 2016
-    month_values = times.astype("datetime64[M]").astype(int) % 12 + 1
-    values = np.where(month_values[:, None, None] <= 6, year_values[:, None, None], 20.0)
-    data = _raster(values.astype(float), times=times)
-
-    features = seasonal_time_features(
-        data,
-        wet_months=(7, 8, 9, 10, 11, 12),
-        dry_months=(1, 2, 3, 4, 5, 6),
-        min_observations_per_year=3,
-        min_years=3,
-        exceedance_threshold=5.0,
-    )
-
-    assert features["dry_median"].values[0, 0] == pytest.approx(4.5)
-    assert features["dry_iqr"].values[0, 0] == pytest.approx(4.5)
-    assert features["dry_sen_slope_per_year"].values[0, 0] == pytest.approx(1.0)
-    assert features["dry_valid_years"].values[0, 0] == 10
-    assert features["dry_valid_observations"].values[0, 0] == 60
-    assert features["dry_exceedance_fraction"].values[0, 0] == pytest.approx(0.5)
-    assert features["wet_sen_slope_per_year"].values[0, 0] == pytest.approx(0.0)
-
-
-def test_seasonal_time_features_mask_summaries_with_too_few_years():
-    times = np.arange("2016-01-01", "2020-01-01", dtype="datetime64[M]")
-    data = _raster(np.ones((times.size, 1, 1)), times=times)
-
-    features = seasonal_time_features(
-        data,
-        wet_months=(7, 8, 9, 10, 11, 12),
-        dry_months=(1, 2, 3, 4, 5, 6),
-        min_years=5,
-    )
-
-    assert np.isnan(features["dry_median"].values[0, 0])
-    assert features["dry_valid_years"].values[0, 0] == 4
-
-
-def test_seasonal_features_group_months_by_season_year_across_new_year():
-    times = np.arange("2016-01-01", "2019-01-01", dtype="datetime64[M]")
-    years = times.astype("datetime64[Y]").astype(int) + 1970
-    months = times.astype("datetime64[M]").astype(int) % 12 + 1
-    season_years = years - (months < 11)
-    values = np.where(
-        np.isin(months, (11, 12, 1, 2, 3, 4)),
-        season_years - 2016,
-        5.0,
-    )
-    data = _raster(values[:, None, None].astype(float), times=times)
-
-    features = seasonal_time_features(
-        data,
-        wet_months=(5, 6, 7, 8, 9, 10),
-        dry_months=(11, 12, 1, 2, 3, 4),
-        min_observations_per_year=6,
-        min_years=2,
-    )
-
-    assert features["dry_valid_years"].values[0, 0] == 2
-    assert features["dry_median"].values[0, 0] == pytest.approx(0.5)
-    assert features["dry_sen_slope_per_year"].values[0, 0] == pytest.approx(1.0)
 
 
 def test_selected_date_returns_the_exact_time_slice():
@@ -404,29 +322,3 @@ def test_weighted_sum_rejects_mismatched_grids():
     second = _raster(np.zeros((Y.size, X.size)), crs="EPSG:32629")
     with pytest.raises(ValueError, match="same grid"):
         weighted_sum([first, second], [1.0, 1.0])
-
-
-def test_class_stratified_sum_uses_class_specific_layers_and_scaling():
-    codes = _raster(np.array([[0, 0, 1, 1]], dtype=float))
-    first = _raster(np.array([[0.0, 10.0, 100.0, 200.0]]))
-    second = _raster(np.array([[10.0, 20.0, 0.0, 10.0]]))
-
-    result = class_stratified_sum(
-        codes,
-        {
-            0: {
-                "layers": [first],
-                "weights": [1.0],
-                "inversions": [False],
-                "scalings": ["minmax"],
-            },
-            1: {
-                "layers": [second],
-                "weights": [1.0],
-                "inversions": [True],
-                "scalings": ["minmax"],
-            },
-        },
-    )
-
-    np.testing.assert_allclose(result.values, [[0.0, 1.0, 1.0, 0.0]])
