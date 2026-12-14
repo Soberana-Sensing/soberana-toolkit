@@ -350,8 +350,8 @@ python -m streamlit run /path/to/soberana-toolkit/src/soberana_toolkit/serve/app
 Run it from the consuming project root; the browser then reads products under `data/derived/`.
 When the project lives in a subdirectory, set `SOBERANA_TOOLKIT_DERIVED` to its absolute
 `data/derived` directory in the shell before launching. The browser never runs processing.
-A product with a single time slice, such as a forecast snapshot dated 2026-01-01, is treated as a
-static snapshot labelled with its slice date; the date slider does not select it.
+A product with a single time slice is treated as a static snapshot labelled with its slice date;
+the date slider does not select it.
 
 - **Variable selection.** The sidebar lists every product with its variables. Tick or untick a
   product to take all or none of its variables, tick single variables, or use **All variables** at

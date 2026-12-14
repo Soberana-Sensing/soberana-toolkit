@@ -10,8 +10,7 @@ example, the minimal timeline example covers 2016-01-01 to 2025-12-31.
 Continuous rasters are displayed with a 2nd–98th percentile stretch for visibility. The data are
 not changed. Categorical variables with a `code=label` legend use discrete class colors instead.
 Temporal data select the slice at the chosen date; static rasters do not. A variable with a
-single time slice, such as a forecast snapshot dated 2026-01-01, is shown regardless of the slider
-date and its plot title carries the slice date.
+single time slice is shown regardless of the slider date and its plot title carries the slice date.
 
 Histogram bins use a Freedman–Diaconis width:
 
