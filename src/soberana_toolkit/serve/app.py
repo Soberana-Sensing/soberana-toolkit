@@ -214,7 +214,11 @@ def _cached_risk_values(
     with open_netcdf(path) as dataset:
         layer = dataset[variable]
         if window == "static":
-            return layer.load()
+            layer = layer.load()
+            time_dim = _time_dim(layer)
+            if time_dim is not None and layer.sizes[time_dim] == 1:
+                layer = layer.isel({time_dim: 0}, drop=True)
+            return layer
         return aggregate_time(
             layer,
             statistic=statistic,
@@ -237,7 +241,20 @@ def _has_finite_values(path: str, variable: str, signature: tuple[int, int]) -> 
 @st.cache_data(show_spinner=False)
 def _is_temporal(path: str, variable: str, signature: tuple[int, int]) -> bool:
     with open_netcdf(path) as dataset:
-        return _time_dim(dataset[variable]) is not None
+        data = dataset[variable]
+        time_dim = _time_dim(data)
+        return time_dim is not None and data.sizes[time_dim] > 1
+
+
+@st.cache_data(show_spinner=False)
+def _slice_date(path: str, variable: str, signature: tuple[int, int]) -> str | None:
+    """Date of a lone time slice (e.g. a forecast snapshot), else None."""
+    with open_netcdf(path) as dataset:
+        data = dataset[variable]
+        time_dim = _time_dim(data)
+        if time_dim is None or data.sizes[time_dim] != 1:
+            return None
+        return str(np.asarray(data[time_dim].values).astype("datetime64[D]")[0])
 
 
 def _temporal_variables(files: dict[str, Path]) -> list[str]:
@@ -302,6 +319,9 @@ def _time_dim(data: xr.DataArray) -> str | None:
 
 def _time_index(values: np.ndarray, chosen: object) -> int:
     days = np.asarray(values).astype("datetime64[D]")
+    if days.size == 1:
+        # A lone slice (e.g. a forecast snapshot) has no date choice to make.
+        return 0
     matches = np.flatnonzero(days == np.datetime64(chosen, "D"))
     if matches.size == 1:
         return int(matches[0])
@@ -324,7 +344,12 @@ def _select_slice(path: Path, variable: str, chosen: object) -> xr.DataArray:
             raise ValueError(f"Could not identify spatial coordinates for {variable}.")
         x_name, y_name = axes
         time_dim = _time_dim(data)
+        slice_date = None
         if time_dim is not None:
+            if data.sizes[time_dim] == 1:
+                slice_date = str(
+                    np.asarray(data[time_dim].values).astype("datetime64[D]")[0]
+                )
             data = data.isel(
                 {time_dim: _time_index(data[time_dim].values, chosen)}, drop=True
             )
@@ -332,7 +357,10 @@ def _select_slice(path: Path, variable: str, chosen: object) -> xr.DataArray:
             if data.sizes[dim] != 1:
                 raise ValueError(f"unsupported non-spatial dimension {dim!r}")
             data = data.isel({dim: 0}, drop=True)
-        return data.transpose(y_name, x_name).load()
+        result = data.transpose(y_name, x_name).load()
+        if slice_date is not None:
+            result.attrs["slice_date"] = slice_date
+        return result
 
 
 def _count_slice(count_path: Path, chosen: object) -> xr.DataArray | None:
@@ -1058,6 +1086,7 @@ def _risk_layer_controls(
         months = None
         percentile = None
         start = end = None
+        slice_date = None
         if temporal:
             window = st.selectbox(
                 f"Layer {index + 1} window",
@@ -1124,7 +1153,11 @@ def _risk_layer_controls(
                     key=summary_key,
                 )
         else:
-            st.caption("Static raster: no date reduction.")
+            slice_date = _slice_date(str(path), variable, signature)
+            if slice_date is not None:
+                st.caption(f"Single-slice raster for {slice_date}: no date reduction.")
+            else:
+                st.caption("Static raster: no date reduction.")
         invert = st.checkbox(
             "Lower values mean higher risk", key=f"risk_{index}_invert"
         )
@@ -1154,6 +1187,7 @@ def _risk_layer_controls(
         "percentile": percentile,
         "start": start,
         "end": end,
+        "slice_date": slice_date,
         "invert": bool(invert),
         "scaling": scaling,
         "weight": float(weight),
@@ -1189,7 +1223,11 @@ def _risk_formula(
     terms = []
     for spec in specs:
         if spec["window"] == "static":
-            source = spec["variable"]
+            source = (
+                f"{spec['variable']}({spec['slice_date']})"
+                if spec.get("slice_date")
+                else spec["variable"]
+            )
         elif spec["window"] == "browser_date":
             source = f"{spec['variable']}({selected_date})"
         else:
@@ -1240,6 +1278,11 @@ def _risk_recipe(
                 **(
                     {"date": str(selected_date)}
                     if spec["window"] == "browser_date"
+                    else {}
+                ),
+                **(
+                    {"slice_date": spec["slice_date"]}
+                    if spec.get("slice_date")
                     else {}
                 ),
                 "invert": spec["invert"],
@@ -1652,6 +1695,7 @@ for index in range(n_plots):
         except ValueError as error:
             st.warning(str(error))
             continue
+        display_date = data.attrs.get("slice_date", chosen)
         bounds = _valid_range(variable, data)
         clipped = _clipped_pixel_count(variable_files[variable], variable, chosen)
         masked = 0
@@ -1673,7 +1717,7 @@ for index in range(n_plots):
         st.plotly_chart(
             _heatmap(
                 data,
-                f"{variable} — {product.name} — {chosen} — {data.size:,} pixels",
+                f"{variable} — {product.name} — {display_date} — {data.size:,} pixels",
                 units or variable,
                 stretch=not variable.startswith("wetness"),
                 colorscale="Blues" if variable.startswith("wetness") else "Viridis",
