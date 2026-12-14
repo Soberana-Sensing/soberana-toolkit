@@ -1,5 +1,6 @@
 """Streamlit browser for NetCDF products under ``data/derived``."""
 
+import os
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
@@ -1541,9 +1542,13 @@ def _render_risk_map(
 
 st.set_page_config(page_title="Soberana Toolkit", page_icon=str(ICON), layout="wide")
 
-data_root = Path("data/derived")
+data_root = Path(os.environ.get("SOBERANA_TOOLKIT_DERIVED", "data/derived"))
 if not data_root.is_dir():
-    st.error(f"Derived-data directory not found: {data_root}. Run this app from the repository root.")
+    st.error(
+        "Derived-data directory not found: "
+        f"{data_root}. Run this app from the consuming project root, or set "
+        "SOBERANA_TOOLKIT_DERIVED to an absolute derived-data directory."
+    )
     st.stop()
 
 datasets = discover_datasets(data_root)

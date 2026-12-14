@@ -347,8 +347,9 @@ python -m pip install -e "/path/to/soberana-toolkit[serve]"
 python -m streamlit run /path/to/soberana-toolkit/src/soberana_toolkit/serve/app.py
 ```
 
-Run it from the consuming project root. The browser reads existing products under
-`data/derived/`; it never runs processing.
+Run it from the consuming project root; the browser then reads products under `data/derived/`.
+When the project lives in a subdirectory, set `SOBERANA_TOOLKIT_DERIVED` to its absolute
+`data/derived` directory in the shell before launching. The browser never runs processing.
 
 - **Variable selection.** The sidebar lists every product with its variables. Tick or untick a
   product to take all or none of its variables, tick single variables, or use **All variables** at

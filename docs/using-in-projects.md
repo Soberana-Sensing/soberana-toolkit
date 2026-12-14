@@ -280,7 +280,9 @@ python -m streamlit run \
   /path/to/soberana-toolkit/src/soberana_toolkit/serve/app.py
 ```
 
-The browser discovers NetCDF products under the consuming project's `data/derived/`. It provides
+The browser discovers NetCDF products under the consuming project's `data/derived/`. When the
+project lives in a subdirectory, set `SOBERANA_TOOLKIT_DERIVED` to its absolute `data/derived`
+directory. It provides
 maps, class-conditional statistics, time-series analysis, K-means clustering, and an exploratory
 weighted risk map. K-means and risk maps are in-memory views; they do not write analytical rasters.
 See [Browsing derived products](../README.md#browsing-derived-products).

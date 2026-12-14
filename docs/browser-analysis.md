@@ -95,7 +95,8 @@ the raster. Aggregation and its time math are in [Risk maps](risk-map.md).
 ## Run from the consuming project
 
 Install the `serve` extra and launch the app from the project root so `data/derived/`,
-`config/datasets/`, and timelines resolve there:
+`config/datasets/`, and timelines resolve there. Set `SOBERANA_TOOLKIT_DERIVED` to an absolute
+derived-data directory when the consuming project lives in a subdirectory:
 
 ```sh
 python -m pip install -e "/path/to/soberana-toolkit[serve]"
