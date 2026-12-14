@@ -14,7 +14,9 @@ salinity estimate needs field samples and a fitted model, which this section doe
 Each layer goes through these steps:
 
 1. **Aggregate over time** - combine a statistic with a window, then optionally summarize
-   across windows. Static rasters skip this step.
+   across windows. Static rasters skip this step. A temporal raster with a single slice, such as
+   a forecast snapshot dated 2026-01-01, also skips this step; the recipe records its
+   `slice_date`.
 2. **Invert** - optional negation, for layers where low values mean high risk.
 3. **Scale** - min-max stretch to [0, 1], or leave the values as they are.
 4. **Weight and average** - weights are normalized to sum to one.

@@ -74,6 +74,18 @@ def run_app() -> AppTest:
     return app
 
 
+def write_single_slice_forecast(project):
+    """A forecast snapshot dated 2026-01-01, outside the 2024 fixture timeline."""
+    forecast = project / "data" / "derived" / "salinity_forecast"
+    forecast.mkdir(parents=True)
+    write_monthly(
+        forecast / "forecast_value.nc",
+        "forecast_value",
+        np.full((1, Y.size, X.size), 0.5),
+        times=np.array(["2026-01-01"], dtype="datetime64[ns]"),
+    )
+
+
 def test_app_explains_missing_derived_directory(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("SOBERANA_TOOLKIT_DERIVED", raising=False)
@@ -91,6 +103,42 @@ def test_app_reads_derived_products_from_environment_path(project, monkeypatch):
     assert not app.error
     products = [Path(option).name for option in app.selectbox[0].options]
     assert products == ["dem", "s2_l2a_monthly"]
+
+
+def test_app_shows_single_slice_forecast_product(project):
+    write_single_slice_forecast(project)
+
+    app = run_app()
+    app.selectbox(key="product_0").select(Path("data/derived/salinity_forecast")).run()
+    app.selectbox(key="variable_0").select("forecast_value").run()
+
+    assert not app.exception, [e.value for e in app.exception]
+    assert not any("no slice" in warning.value for warning in app.warning)
+    chart = next(c for c in app.get("plotly_chart") if c.key == "plot_0")
+    assert "2026-01-01" in chart.proto.spec
+
+
+def test_app_risk_map_uses_single_slice_forecast_as_static_layer(project):
+    write_single_slice_forecast(project)
+
+    app = run_app()
+    app.selectbox(key="risk_0_product").select(
+        Path("data/derived/salinity_forecast")
+    ).run()
+    app.selectbox(key="risk_0_variable").select("forecast_value").run()
+    assert any(
+        "Single-slice raster for 2026-01-01" in caption.value
+        for caption in app.caption
+    )
+    app.selectbox(key="risk_1_product").select(Path("data/derived/dem")).run()
+    app.selectbox(key="risk_1_variable").select("elevation").run()
+    app.button(key="risk_build").click().run()
+
+    assert not app.exception, [e.value for e in app.exception]
+    assert "risk_map" in {chart.key for chart in app.get("plotly_chart")}
+    code = "\n".join(block.value for block in app.get("code"))
+    assert "forecast_value(2026-01-01)" in code
+    assert "slice_date" in code and "2026-01-01" in code
 
 
 def test_app_reports_empty_derived_directory(tmp_path, monkeypatch):
