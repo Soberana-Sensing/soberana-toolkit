@@ -133,7 +133,7 @@ uses the same sample. A constant layer has no defined correlation: the matrix sh
 for its pairs, the section names it, and the scatter still shows the shared pixels. Choosing a
 class source colours each scatter point by its class at the browser date, with one legend entry
 per class; unclassified pixels are grey. With more than two layers the scatter matrix uses the
-same per-point colours.
+same per-point colours and the same legend, so the classes stay readable in the matrix view.
 
 ## Recipe
 

@@ -84,14 +84,17 @@ and pandas; `geosenegal` adds GeoPandas and Pyogrio.
 
 The HAND command accepts a static NetCDF elevation raster on a projected metre grid. It fills
 depressions, derives D8 flow directions and upstream area, marks channel cells above a chosen
-upstream-area threshold, then measures elevation above the first downstream channel cell. The
-output contains `HAND`, `channel_mask`, `upstream_area_km2`, and `conditioning_delta_m`.
-Valid-data edges are treated as outlets, so use a buffered DEM rather than one clipped to the AOI.
-By default all depressions are filled; `--max-fill-depth-m` leaves deeper depressions unresolved.
-Pass `--reference-grid` with the consuming project's AOI NetCDF to route over the buffer, then keep
-only the reference raster's exact coordinates and dimensions. Add `--clip-aoi` with the original
-GeoJSON to also mask cells outside the AOI polygon; omit it when the product should stay valid over
-the whole rectangle. Use `--overwrite` to replace an existing output.
+upstream-area threshold, then measures elevation above the first downstream channel cell **on the
+depression-filled surface**. The output contains `HAND`, `channel_mask`, `upstream_area_km2`, and
+`conditioning_delta_m`. Valid-data edges are treated as outlets, so use a buffered DEM rather than
+one clipped to the AOI. By default all depressions are filled; `--max-fill-depth-m` leaves deeper
+depressions unresolved, and cells whose downstream path ends in such a pit are written as nodata
+because they have no channel to measure against. Pass `--reference-grid` with the consuming
+project's AOI NetCDF to route over the buffer, then keep the reference raster's exact coordinates,
+dimensions and axis order. Add `--clip-aoi` with the original GeoJSON to also mask cells outside the
+AOI polygon; omit it when the product should stay valid over the whole rectangle. Pass `--grid` to
+name the project grid (from `config/grids/`); its CRS is used to reproject the GeoJSON before
+clipping, so the polygon CRS is never hardcoded. Use `--overwrite` to replace an existing output.
 
 For the Copernicus GLO-30 DEM with source acquisitions from 2011–2015, for example:
 
@@ -103,7 +106,8 @@ python -m soberana_toolkit.hydrology.hand \
   --reference-variable dem --overwrite
 ```
 
-Add `--clip-aoi data/aoi/site.geojson` to mask to a polygon as well.
+Add `--clip-aoi data/aoi/site.geojson --grid utm28_30m` to mask to a polygon as well. Without
+`--grid`, the clip falls back to the CRS of the routed raster, which is the reference grid's CRS.
 
 The `0.5 km2` stream threshold is illustrative, not a recommended cutoff. Choose it for the
 consuming project and inspect the output channel mask and conditioning delta before interpreting

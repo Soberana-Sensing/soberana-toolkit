@@ -10,7 +10,7 @@ import rioxarray  # noqa: F401
 import xarray as xr
 from pyproj import CRS
 
-from soberana_toolkit.grid import load_raster_lattice
+from soberana_toolkit.grid import load_grid, load_raster_lattice
 
 _METER_UNITS = {"m", "meter", "meters", "metre", "metres"}
 _X_DIMS = ("x", "lon", "longitude")
@@ -60,6 +60,33 @@ def _validate_elevation(
         if not np.allclose(steps, steps[0], rtol=0, atol=1e-8):
             raise ValueError(f"{name} coordinates must be regularly spaced")
     return data.transpose(y_name, x_name), x_name, y_name, crs, units
+
+
+def _mask_unresolved_pits(hand, flow, channels, valid) -> tuple[np.ndarray, int]:
+    """NaN cells whose downstream path ends at an interior pit that is not a channel.
+
+    With ``max_fill_depth_m`` set, PyFlwDir leaves deep depressions as pits. Those pits
+    are not drainage cells, so HAND would stop against them instead of against a
+    channel. Their catchment has no defined height above drainage, so mask it.
+    """
+    idxs_ds = np.asarray(flow.idxs_ds)
+    seq = np.asarray(flow.idxs_seq)
+    terminal = np.arange(idxs_ds.size, dtype=np.int64)
+    for index in seq:
+        downstream = idxs_ds[index]
+        if downstream != index:
+            terminal[index] = terminal[downstream]
+
+    pits = np.zeros(idxs_ds.size, dtype=bool)
+    pits[seq] = idxs_ds[seq] == seq
+    edge = np.zeros(valid.shape, dtype=bool)
+    edge[0, :] = edge[-1, :] = True
+    edge[:, 0] = edge[:, -1] = True
+    dead_pit = pits & ~edge.ravel() & ~channels.ravel()
+    dead_cells = valid.ravel() & dead_pit[terminal]
+    if not dead_cells.any():
+        return hand, 0
+    return np.where(dead_cells.reshape(valid.shape), np.nan, hand), int(dead_cells.sum())
 
 
 def compute_hand(
@@ -118,8 +145,15 @@ def compute_hand(
             f"upstream area {maximum:g} km2"
         )
 
-    hand = flow.hand(drain=channels, elevtn=values)
+    # Route on the filled surface, so the elevation differences match the D8 paths.
+    # Using the raw DEM here produces negative HAND wherever a depression was filled.
+    hand = flow.hand(drain=channels, elevtn=filled)
     hand = np.where(valid & (hand != _HAND_NODATA), hand, np.nan)
+    unresolved_pit_cells = 0
+    if max_fill_depth_m is not None:
+        hand, unresolved_pit_cells = _mask_unresolved_pits(
+            hand, flow, channels, valid
+        )
     upstream_area = np.where(valid & np.isfinite(upstream_area), upstream_area, np.nan)
     channel_values = np.where(valid, channels.astype(np.float32), np.nan)
     conditioning_delta = np.where(valid, filled - values, np.nan)
@@ -131,7 +165,7 @@ def compute_hand(
                 "units": "m",
                 "description": (
                     "Elevation above the first channel cell reached along the D8 "
-                    "downstream flow path."
+                    "downstream flow path, measured on the depression-filled surface."
                 ),
             }),
             "channel_mask": ((y_name, x_name), channel_values, {
@@ -161,6 +195,7 @@ def compute_hand(
                 "unlimited" if max_fill_depth_m is None else float(max_fill_depth_m)
             ),
             "outlets": "valid-data edge cells",
+            "unresolved_pit_cells": unresolved_pit_cells,
             "crs": crs.to_string(),
             "pyflwdir_version": pyflwdir.__version__,
         },
@@ -169,7 +204,18 @@ def compute_hand(
     return result.rio.write_crs(crs, grid_mapping_name="crs")
 
 
-def _geojson_geometries(path: Path) -> list[dict]:
+def _geojson_crs(document: dict) -> CRS:
+    """CRS declared by the GeoJSON ``crs`` member, else RFC 7946's WGS84."""
+    member = document.get("crs")
+    if member is None:
+        return CRS.from_epsg(4326)
+    name = member if isinstance(member, str) else (member.get("properties") or {}).get("name")
+    if not name:
+        raise ValueError("GeoJSON crs member has no name")
+    return CRS.from_user_input(name)
+
+
+def _geojson_geometries(path: Path) -> tuple[list[dict], CRS]:
     document = json.loads(path.read_text())
     kind = document.get("type")
     if kind == "FeatureCollection":
@@ -181,14 +227,24 @@ def _geojson_geometries(path: Path) -> list[dict]:
     geometries = [geometry for geometry in geometries if geometry]
     if not geometries:
         raise ValueError(f"{path}: no GeoJSON geometries found")
-    return geometries
+    return geometries, _geojson_crs(document)
+
+
+def _clip_to_aoi(result: xr.Dataset, clip_aoi: Path, target_crs) -> xr.Dataset:
+    """Mask cells outside a GeoJSON polygon, reprojecting the polygon to ``target_crs``."""
+    from rasterio.warp import transform_geom
+
+    target = CRS.from_user_input(target_crs)
+    geometries, source = _geojson_geometries(clip_aoi)
+    if not source.equals(target):
+        geometries = [transform_geom(source, target, geometry) for geometry in geometries]
+    return result.rio.clip(geometries, crs=target.to_string(), drop=False)
 
 
 def _match_reference_grid(
     result: xr.Dataset,
     reference_grid: Path,
     reference_variable: str | None,
-    clip_aoi: Path | None = None,
 ) -> xr.Dataset:
     reference = load_raster_lattice(reference_grid, reference_variable)
     if not CRS.from_user_input(result.rio.crs).equals(reference.crs):
@@ -198,7 +254,6 @@ def _match_reference_grid(
     result = result.sortby(x_name).sortby(y_name)
     x_source = np.asarray(result[x_name].values, dtype=float)
     y_source = np.asarray(result[y_name].values, dtype=float)
-    x_target, y_target = np.sort(reference.x), np.sort(reference.y)
 
     def indices(source: np.ndarray, target: np.ndarray, axis: str) -> np.ndarray:
         if source.size < 2 or target.size < 2:
@@ -219,14 +274,12 @@ def _match_reference_grid(
             )
         return found
 
-    result = result.isel({
-        x_name: indices(x_source, x_target, "x"),
-        y_name: indices(y_source, y_target, "y"),
+    # Keep the reference axis order (a north-up raster has descending y) instead of
+    # silently flipping it. searchsorted needs the ascending source, not a sorted query.
+    return result.isel({
+        x_name: indices(x_source, reference.x, "x"),
+        y_name: indices(y_source, reference.y, "y"),
     })
-    if clip_aoi is None:
-        return result
-    geometries = _geojson_geometries(clip_aoi)
-    return result.rio.clip(geometries, crs="EPSG:4326", drop=False)
 
 
 def build_hand_netcdf(
@@ -240,6 +293,7 @@ def build_hand_netcdf(
     clip_aoi: Path | None = None,
     reference_grid: Path | None = None,
     reference_variable: str | None = None,
+    grid: str | Path | None = None,
     overwrite: bool = False,
 ) -> Path:
     """Read one static NetCDF elevation variable and write the HAND product."""
@@ -249,6 +303,7 @@ def build_hand_netcdf(
     if output_path.exists() and not overwrite:
         raise FileExistsError(output_path)
 
+    project_grid = load_grid(grid) if grid is not None else None
     with xr.open_dataset(input_path, decode_coords="all") as source:
         if variable not in source.data_vars:
             raise KeyError(f"{input_path}: no variable {variable!r}")
@@ -261,11 +316,20 @@ def build_hand_netcdf(
     )
     if reference_grid is not None:
         reference_grid = Path(reference_grid)
-        result = _match_reference_grid(
-            result, reference_grid, reference_variable, clip_aoi
-        )
+        result = _match_reference_grid(result, reference_grid, reference_variable)
     elif clip_aoi is not None:
         raise ValueError("--reference-grid is required with --clip-aoi to preserve project pixels")
+    if project_grid is not None:
+        expected = CRS.from_user_input(project_grid.crs_label)
+        actual = CRS.from_user_input(result.rio.crs)
+        if not actual.equals(expected):
+            raise ValueError(
+                f"grid '{project_grid.name}' CRS {project_grid.crs_label} does not match "
+                f"the routed raster CRS {actual.to_string()}"
+            )
+    if clip_aoi is not None:
+        target_crs = project_grid.crs_label if project_grid is not None else result.rio.crs
+        result = _clip_to_aoi(result, clip_aoi, target_crs)
     result.attrs.update({
         "source_file": str(input_path),
         "source_variable": variable,
@@ -274,6 +338,9 @@ def build_hand_netcdf(
     if reference_grid is not None:
         result.attrs["reference_grid"] = str(reference_grid)
         result.attrs["reference_variable"] = reference_variable or ""
+    if project_grid is not None:
+        result.attrs["grid"] = project_grid.name
+        result.attrs["grid_crs"] = project_grid.crs_label
     if clip_aoi is not None:
         result.attrs["clip_aoi"] = str(clip_aoi)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -316,6 +383,13 @@ def main(argv: list[str] | None = None) -> int:
         help="Spatial variable in --reference-grid; inferred only when it has one raster",
     )
     parser.add_argument(
+        "--grid",
+        help=(
+            "Grid name from config/grids or a grid YAML path; its CRS is used to "
+            "reproject --clip-aoi before masking"
+        ),
+    )
+    parser.add_argument(
         "--overwrite",
         action="store_true",
         help="Replace an existing output file",
@@ -331,6 +405,7 @@ def main(argv: list[str] | None = None) -> int:
         clip_aoi=args.clip_aoi,
         reference_grid=args.reference_grid,
         reference_variable=args.reference_variable,
+        grid=args.grid,
         overwrite=args.overwrite,
     )
     print(f"wrote {output}")

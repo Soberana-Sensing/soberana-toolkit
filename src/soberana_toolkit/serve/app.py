@@ -1260,6 +1260,33 @@ def _risk_layer_labels(specs: list[dict]) -> list[str]:
     ]
 
 
+_SCATTER_LEGEND = {
+    "orientation": "h",
+    "title": {"text": "Class", "side": "top"},
+    "font": {"size": 14},
+    "itemsizing": "constant",
+    "bgcolor": "rgba(255,255,255,0.85)",
+    "bordercolor": "#d0d0d0",
+    "borderwidth": 1,
+    "x": 0,
+    "xanchor": "left",
+    "y": -0.16,
+    "yanchor": "top",
+}
+
+
+def _legend_trace(name: str, color: str) -> go.Scatter:
+    """Legend-only point: names a class without adding pixels to the matrix."""
+    return go.Scatter(
+        x=[None],
+        y=[None],
+        mode="markers",
+        name=name,
+        marker={"size": 11, "color": color},
+        hoverinfo="skip",
+    )
+
+
 def _scatter_figure(
     layers: list[xr.DataArray],
     labels: list[str],
@@ -1274,13 +1301,15 @@ def _scatter_figure(
     ]
     if len(layers) == 2:
         figure = go.Figure()
+        legend = dict(_SCATTER_LEGEND)
         if class_codes is None:
+            legend.pop("title")
             figure.add_trace(
                 go.Scatter(
                     x=values[0],
                     y=values[1],
                     mode="markers",
-                    name="pixels",
+                    name="Pixels",
                     marker={"size": 3, "opacity": 0.4},
                 )
             )
@@ -1313,17 +1342,24 @@ def _scatter_figure(
             title="Layer scatter",
             xaxis_title=labels[0],
             yaxis_title=labels[1],
-            height=420,
-            margin={"l": 20, "r": 20, "t": 50, "b": 40},
+            height=480,
+            margin={"l": 20, "r": 20, "t": 50, "b": 110},
+            legend=legend,
         )
         return figure
     marker = {"size": 3, "opacity": 0.4}
+    legend_traces: list[go.Scatter] = []
     if class_codes is not None:
         palette = [color for _, _, color in class_styles or ()]
         codes = class_codes[positions]
         marker["color"] = [
             palette[int(code)] if code >= 0 else "#bdbdbd" for code in codes
         ]
+        for index, (_, label, color) in enumerate(class_styles or ()):
+            if (codes == index).any():
+                legend_traces.append(_legend_trace(label, color))
+        if (codes < 0).any():
+            legend_traces.append(_legend_trace("No class", "#bdbdbd"))
     figure = go.Figure(
         go.Splom(
             dimensions=[
@@ -1335,10 +1371,12 @@ def _scatter_figure(
             marker=marker,
         )
     )
+    figure.add_traces(legend_traces)
     figure.update_layout(
         title="Layer scatter",
-        height=420,
-        margin={"l": 20, "r": 20, "t": 50, "b": 20},
+        height=500,
+        margin={"l": 20, "r": 20, "t": 50, "b": 110},
+        legend=_SCATTER_LEGEND,
     )
     return figure
 

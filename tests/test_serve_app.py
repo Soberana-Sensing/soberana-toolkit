@@ -765,8 +765,42 @@ def test_app_risk_map_colours_scatter_by_class(project):
     assert not any(cb.key == "risk_mask_on" for cb in app.checkbox)
 
     chart = next(c for c in app.get("plotly_chart") if c.key == "risk_scatter")
-    names = {trace.get("name") for trace in json.loads(chart.proto.spec)["data"]}
+    spec = json.loads(chart.proto.spec)
+    names = {trace.get("name") for trace in spec["data"]}
     assert {"Savane (savanna)", "Forêt (forest)", "Mangrove (mangrove)"} <= names
+    assert spec["layout"]["legend"]["font"]["size"] == 14
+    assert spec["layout"]["legend"]["itemsizing"] == "constant"
+
+
+def test_app_risk_map_legend_names_classes_in_a_three_layer_scatter(project):
+    landcover = project / "data" / "derived" / "landcover"
+    landcover.mkdir()
+    codes = np.array([[1.0, 2.0, np.nan, 3.0]] * Y.size)
+    xr.DataArray(
+        codes, dims=("y", "x"), coords={"y": Y, "x": X}, name="occsol",
+        attrs={"legend": "1=Savane (savanna);2=Forêt (forest);3=Mangrove (mangrove)"},
+    ).to_dataset().rio.write_crs("EPSG:32628").to_netcdf(landcover / "occsol.nc")
+
+    app = run_app()
+    app.selectbox(key="risk_scatter_class").select("landcover").run()
+    app.button(key="risk_add_layer").click().run()
+    app.selectbox(key="risk_2_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="risk_2_variable").select("n_valid").run()
+    app.button(key="risk_build").click().run()
+    assert not app.exception, [e.value for e in app.exception]
+
+    chart = next(c for c in app.get("plotly_chart") if c.key == "risk_scatter")
+    spec = json.loads(chart.proto.spec)
+    assert spec["data"][0]["type"] == "splom"
+    legend = {
+        trace["name"]: trace
+        for trace in spec["data"]
+        if trace["type"] == "scatter"
+    }
+    assert {"Savane (savanna)", "Forêt (forest)", "Mangrove (mangrove)", "No class"} <= set(
+        legend
+    )
+    assert all(trace["x"] == [None] for trace in legend.values())
 
 
 def test_app_ignores_binary_masks_and_offers_land_cover_classes(project):
