@@ -87,9 +87,10 @@ sampling limitations are in [Phenology](phenology.md).
 K-means clusters one chosen date and is not saved. Its robust scaling, clipping, fitting sample,
 inertia, and separation scores are defined in [Clustering](clustering.md).
 
-The risk-map builder combines two layers using a selected reducer, optional inversion and
-min–max scaling, and normalized weights. It displays a heuristic raster and a YAML recipe but
-does not save the raster. Reducers and their time math are in [Risk maps](risk-map.md).
+The risk-map builder combines one or more layers using a per-layer statistic, window and
+cross-window summary, optional inversion and min–max scaling, and normalized weights. It displays
+a heuristic raster, a correlation matrix and scatter plots, and a YAML recipe, but does not save
+the raster. Aggregation and its time math are in [Risk maps](risk-map.md).
 
 ## Run from the consuming project
 

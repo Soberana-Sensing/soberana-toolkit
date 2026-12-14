@@ -128,15 +128,16 @@ so split multi-year products by year first.
 
 ## Risk maps from weighted layers
 
-The browser can combine two raster layers into one heuristic risk index. Max, median, mean,
-minimum, max of annual means, and maximum rolling two-year AUC use the full available time
-series; a single trapezoidal area-under-the-curve (AUC) uses a selected date window and reports
-index-days. **Selected date** uses the current browser date for a monthly slice. Static rasters such
-as HAND skip temporal aggregation. Layers can be inverted,
-scaled to [0, 1], then averaged with weights. The recipe and formula are shown with the map, and
-the recipe can be downloaded as YAML. The optional class restriction uses selected class maps such as
-`geosenegal_occsol`; binary masks such as channel/not-channel are excluded. Pixels outside the
-chosen class are blank.
+The browser can combine one or more raster layers into one heuristic risk index. Each temporal
+layer composes a statistic (mean, median, min, max, percentile or trapezoidal area-under-the-curve)
+with a window (entire series, date window, browser date, rolling months or calendar year), then
+summarizes rolling and annual windows by max, mean, median or latest. Static rasters such as HAND
+skip temporal aggregation. Layers can be inverted, scaled to [0, 1], then averaged with weights.
+The recipe and formula are shown with the map, along with a Pearson correlation matrix and scatter
+plots for detecting collinear layers, and the recipe can be downloaded as YAML. Scatter points can
+optionally be coloured by a selected class map such as `geosenegal_occsol`; binary masks such as
+channel/not-channel are excluded as class sources. The risk map itself is never restricted by that
+class.
 
 This is an exploratory overlay, not a calibrated salinity model. See
 [`docs/risk-map.md`](docs/risk-map.md) for the pipeline, the multi-year CRSI reducer, and the

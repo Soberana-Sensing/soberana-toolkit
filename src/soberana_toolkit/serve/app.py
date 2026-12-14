@@ -28,11 +28,16 @@ from soberana_toolkit.serve.catalog import (
     spatial_variables,
 )
 from soberana_toolkit.serve.risk import (
-    REDUCERS,
     SCALINGS,
+    STATISTICS,
+    SUMMARIES,
+    WINDOWS,
+    aggregate_time,
     align_to,
+    common_sample_positions,
+    common_samples,
     invert_values,
-    reduce_time,
+    pairwise_correlations,
     scale_values,
     weighted_sum,
 )
@@ -196,18 +201,29 @@ def _cached_risk_values(
     path: str,
     variable: str,
     signature: tuple[int, int],
+    statistic: str,
+    window: str,
+    summary: str,
     start: str | None,
     end: str | None,
-    reducer: str,
     time_value: str | None,
+    months: int | None,
+    percentile: float | None,
 ) -> xr.DataArray:
     with open_netcdf(path) as dataset:
-        return reduce_time(
-            dataset[variable],
+        layer = dataset[variable]
+        if window == "static":
+            return layer.load()
+        return aggregate_time(
+            layer,
+            statistic=statistic,
+            window=window,
+            summary=summary,
             start=start,
             end=end,
-            reducer=reducer,
             time_value=time_value,
+            months=months,
+            percentile=percentile,
         ).load()
 
 
@@ -643,28 +659,51 @@ def _class_series(
     return stats["times"], np.asarray(medians, dtype=float)
 
 
-def _class_mask(
-    classification: Classification, class_name: str, chosen: object
+def _class_codes(
+    classification: Classification, chosen: object
 ) -> xr.DataArray:
-    """True where a pixel belongs to ``class_name``.
+    """Zero-based class index per pixel, -1 where no class applies.
 
     Categorical maps match the code. Fraction sources assign each pixel to the
     class with the largest fraction, so classes partition the pixels.
     """
+    keys = [key for key, _, _ in classification.styles]
     if classification.kind == "categorical":
         path = classification.class_files[0][1]
-        values = _select_slice(path, classification.variable, chosen)
-        return (values == int(class_name)).fillna(False)
+        raw = _select_slice(path, classification.variable, chosen)
+        codes = np.full(raw.shape, -1, dtype=int)
+        values = np.asarray(raw.values)
+        for index, key in enumerate(keys):
+            codes[values == float(key)] = index
+        return raw.copy(data=codes)
     slices = []
-    keys = []
     for key, path in classification.class_files:
         values = _select_slice(path, key, chosen)
         x_name, y_name = spatial_coordinates(values)
         slices.append(values.sortby(y_name).sortby(x_name))
-        keys.append(key)
     fractions = xr.concat(slices, dim="class_id").assign_coords(class_id=keys)
     filled = fractions.fillna(-1.0)
-    return (filled.idxmax("class_id") == class_name) & (filled.max("class_id") > 0)
+    best = filled.idxmax("class_id").where(filled.max("class_id") > 0)
+    codes = np.full(best.shape, -1, dtype=int)
+    best_values = np.asarray(best.values)
+    for index, key in enumerate(keys):
+        codes[best_values == key] = index
+    return best.copy(data=codes)
+
+
+@st.cache_data(show_spinner=False)
+def _cached_class_codes(
+    classification: Classification, chosen: str
+) -> xr.DataArray:
+    return _class_codes(classification, chosen)
+
+
+def _class_mask(
+    classification: Classification, class_name: str, chosen: object
+) -> xr.DataArray:
+    """True where a pixel belongs to ``class_name``."""
+    keys = [key for key, _, _ in classification.styles]
+    return _class_codes(classification, chosen) == keys.index(class_name)
 
 
 def _month_anomalies(times: list, values: np.ndarray) -> np.ndarray:
@@ -983,6 +1022,7 @@ def _risk_layer_controls(
     datasets: list[Path],
     selection: dict[Path, tuple[str, ...]],
     chosen: object,
+    date_options: list,
 ) -> dict | None:
     with st.container(border=True):
         product = st.selectbox(
@@ -1011,17 +1051,78 @@ def _risk_layer_controls(
         stat = path.stat()
         signature = (stat.st_mtime_ns, stat.st_size)
         temporal = _is_temporal(str(path), variable, signature)
+        statistic = "value"
+        window = "static"
+        summary = "value"
+        months = None
+        percentile = None
+        start = end = None
         if temporal:
-            reducer = st.selectbox(
-                "Time aggregation",
-                list(REDUCERS),
-                format_func=lambda key: REDUCERS[key],
-                key=f"risk_{index}_reducer",
+            window = st.selectbox(
+                f"Layer {index + 1} window",
+                list(WINDOWS),
+                format_func=lambda key: WINDOWS[key],
+                key=f"risk_{index}_window",
             )
-            if reducer == "selected_date":
-                st.caption(f"Uses the browser date: {chosen}")
+            if window == "browser_date":
+                st.caption(f"Exact slice at the browser date: {chosen}")
+            else:
+                statistic = st.selectbox(
+                    f"Layer {index + 1} statistic",
+                    list(STATISTICS),
+                    format_func=lambda key: STATISTICS[key],
+                    key=f"risk_{index}_statistic",
+                )
+                if statistic == "percentile":
+                    percentile = float(
+                        st.number_input(
+                            f"Layer {index + 1} percentile",
+                            min_value=0.0,
+                            max_value=100.0,
+                            value=50.0,
+                            step=1.0,
+                            key=f"risk_{index}_percentile",
+                        )
+                    )
+            if window == "rolling":
+                months = int(
+                    st.number_input(
+                        f"Layer {index + 1} rolling window (months)",
+                        min_value=1,
+                        max_value=240,
+                        value=24,
+                        step=1,
+                        key=f"risk_{index}_months",
+                    )
+                )
+            if window == "date_range":
+                window_columns = st.columns(2)
+                start = window_columns[0].selectbox(
+                    f"Layer {index + 1} window start",
+                    date_options,
+                    index=0,
+                    format_func=str,
+                    key=f"risk_{index}_start",
+                )
+                end = window_columns[1].selectbox(
+                    f"Layer {index + 1} window end",
+                    date_options,
+                    index=len(date_options) - 1,
+                    format_func=str,
+                    key=f"risk_{index}_end",
+                )
+            if window in {"rolling", "calendar_year"}:
+                summary_options = [key for key in SUMMARIES if key != "value"]
+                summary_key = f"risk_{index}_summary"
+                if st.session_state.get(summary_key) not in summary_options:
+                    st.session_state[summary_key] = summary_options[0]
+                summary = st.selectbox(
+                    f"Layer {index + 1} summary across windows",
+                    summary_options,
+                    format_func=lambda key: SUMMARIES[key],
+                    key=summary_key,
+                )
         else:
-            reducer = "static"
             st.caption("Static raster: no date reduction.")
         invert = st.checkbox(
             "Lower values mean higher risk", key=f"risk_{index}_invert"
@@ -1045,30 +1146,55 @@ def _risk_layer_controls(
         "path": path,
         "variable": variable,
         "signature": signature,
-        "reducer": reducer,
+        "statistic": statistic,
+        "window": window,
+        "summary": summary,
+        "months": months,
+        "percentile": percentile,
+        "start": start,
+        "end": end,
         "invert": bool(invert),
         "scaling": scaling,
         "weight": float(weight),
     }
 
 
+def _statistic_label(spec: dict) -> str:
+    statistic = spec["statistic"]
+    if statistic == "integral":
+        return "AUC"
+    if statistic == "percentile":
+        return f"p{spec['percentile']:g}"
+    return statistic
+
+
+def _window_label(spec: dict) -> str:
+    window = spec["window"]
+    if window == "full":
+        return "full series"
+    if window == "date_range":
+        return f"{spec['start']} to {spec['end']}"
+    if window == "rolling":
+        return f"rolling {spec['months']} months"
+    if window == "calendar_year":
+        return "calendar year"
+    return window
+
+
 def _risk_formula(
     specs: list[dict],
-    mask_label: str | None,
-    start: object | None,
-    end: object | None,
     selected_date: object | None,
 ) -> str:
     terms = []
     for spec in specs:
-        if spec["reducer"] == "static":
+        if spec["window"] == "static":
             source = spec["variable"]
-        elif spec["reducer"] == "integral":
-            source = f"AUC({spec['variable']}; {start} to {end})"
-        elif spec["reducer"] == "selected_date":
+        elif spec["window"] == "browser_date":
             source = f"{spec['variable']}({selected_date})"
         else:
-            source = f"{spec['reducer']}({spec['variable']}; full series)"
+            source = f"{_statistic_label(spec)}({spec['variable']}; {_window_label(spec)})"
+            if spec["window"] in {"rolling", "calendar_year"}:
+                source = f"{source} -> {spec['summary']}"
         if spec["invert"]:
             source = f"-{source}"
         if spec["scaling"] != "none":
@@ -1078,16 +1204,11 @@ def _risk_formula(
     formula = " + ".join(terms)
     if total != 1:
         formula = f"({formula}) / {total:g}"
-    if mask_label:
-        formula = f"{formula}   [masked to {mask_label}]"
     return formula
 
 
 def _risk_recipe(
     specs: list[dict],
-    start: object | None,
-    end: object | None,
-    mask_label: str | None,
     selected_date: object | None,
 ) -> str:
     recipe = {
@@ -1097,35 +1218,205 @@ def _risk_recipe(
             {
                 "product": str(spec["product"]),
                 "variable": spec["variable"],
-                "reducer": spec["reducer"],
+                "statistic": spec["statistic"],
+                "window": spec["window"],
+                "summary": spec["summary"],
+                **(
+                    {"months": spec["months"]}
+                    if spec["window"] == "rolling"
+                    else {}
+                ),
+                **(
+                    {"percentile": spec["percentile"]}
+                    if spec["statistic"] == "percentile"
+                    else {}
+                ),
+                **(
+                    {"start": str(spec["start"]), "end": str(spec["end"])}
+                    if spec["window"] == "date_range"
+                    else {}
+                ),
+                **(
+                    {"date": str(selected_date)}
+                    if spec["window"] == "browser_date"
+                    else {}
+                ),
                 "invert": spec["invert"],
                 "scaling": spec["scaling"],
                 "weight": spec["weight"],
-                **(
-                    {"date": str(selected_date)}
-                    if spec["reducer"] == "selected_date"
-                    else {}
-                ),
             }
             for spec in specs
         ],
     }
-    if start is not None and end is not None:
-        recipe["window"] = {"start": str(start), "end": str(end)}
     if selected_date is not None:
         recipe["selected_date"] = str(selected_date)
-    if mask_label:
-        recipe["class_mask"] = mask_label
     return yaml.safe_dump(recipe, sort_keys=False)
+
+
+def _risk_layer_labels(specs: list[dict]) -> list[str]:
+    return [
+        f"{index + 1}. {spec['product'].name} · {spec['variable']}"
+        for index, spec in enumerate(specs)
+    ]
+
+
+def _scatter_figure(
+    layers: list[xr.DataArray],
+    labels: list[str],
+    class_codes: np.ndarray | None = None,
+    class_styles: tuple[tuple[str, str, str], ...] | None = None,
+) -> go.Figure | None:
+    positions = common_sample_positions(layers, max_samples=20000)
+    if positions.size < 2:
+        return None
+    values = [
+        np.asarray(layer.values, dtype=float).ravel()[positions] for layer in layers
+    ]
+    if len(layers) == 2:
+        figure = go.Figure()
+        if class_codes is None:
+            figure.add_trace(
+                go.Scatter(
+                    x=values[0],
+                    y=values[1],
+                    mode="markers",
+                    name="pixels",
+                    marker={"size": 3, "opacity": 0.4},
+                )
+            )
+        else:
+            codes = class_codes[positions]
+            for index, (_, label, color) in enumerate(class_styles or ()):
+                selected = codes == index
+                if selected.any():
+                    figure.add_trace(
+                        go.Scatter(
+                            x=values[0][selected],
+                            y=values[1][selected],
+                            mode="markers",
+                            name=label,
+                            marker={"size": 3, "opacity": 0.6, "color": color},
+                        )
+                    )
+            unclassified = codes < 0
+            if unclassified.any():
+                figure.add_trace(
+                    go.Scatter(
+                        x=values[0][unclassified],
+                        y=values[1][unclassified],
+                        mode="markers",
+                        name="No class",
+                        marker={"size": 3, "opacity": 0.4, "color": "#bdbdbd"},
+                    )
+                )
+        figure.update_layout(
+            title="Layer scatter",
+            xaxis_title=labels[0],
+            yaxis_title=labels[1],
+            height=420,
+            margin={"l": 20, "r": 20, "t": 50, "b": 40},
+        )
+        return figure
+    marker = {"size": 3, "opacity": 0.4}
+    if class_codes is not None:
+        palette = [color for _, _, color in class_styles or ()]
+        codes = class_codes[positions]
+        marker["color"] = [
+            palette[int(code)] if code >= 0 else "#bdbdbd" for code in codes
+        ]
+    figure = go.Figure(
+        go.Splom(
+            dimensions=[
+                {"label": label, "values": values[index]}
+                for index, label in enumerate(labels)
+            ],
+            showupperhalf=False,
+            diagonal_visible=False,
+            marker=marker,
+        )
+    )
+    figure.update_layout(
+        title="Layer scatter",
+        height=420,
+        margin={"l": 20, "r": 20, "t": 50, "b": 20},
+    )
+    return figure
+
+
+def _render_correlations(
+    layers: list[xr.DataArray],
+    labels: list[str],
+    class_codes: np.ndarray | None = None,
+    class_styles: tuple[tuple[str, str, str], ...] | None = None,
+    class_label: str | None = None,
+) -> None:
+    if len(layers) < 2:
+        return
+    correlations = pairwise_correlations(layers)
+    matrix = pd.DataFrame(correlations, index=labels, columns=labels).round(2)
+    st.markdown("**Layer correlation**")
+    st.dataframe(matrix.fillna("n/a"), width="stretch")
+
+    sample = common_samples(layers, max_samples=20000)
+    if sample.shape[0] < 2:
+        st.caption(
+            "Fewer than two pixels are finite in every layer, so correlation and the "
+            "scatter plot are undefined."
+        )
+    else:
+        deviations = np.std(sample, axis=0)
+        constant = [
+            label
+            for label, deviation in zip(labels, deviations)
+            if not np.isfinite(deviation) or deviation == 0
+        ]
+        if constant:
+            st.info(
+                "Pearson r is undefined for constant layer"
+                + ("s" if len(constant) > 1 else "")
+                + ": "
+                + ", ".join(constant)
+                + ". A constant layer carries no information for the index; check its "
+                "statistic or window."
+            )
+
+    collinear = [
+        f"{labels[first]} and {labels[second]} (r = {correlations[first, second]:.2f})"
+        for first in range(len(labels))
+        for second in range(first + 1, len(labels))
+        if np.isfinite(correlations[first, second])
+        and abs(correlations[first, second]) >= 0.7
+    ]
+    if collinear:
+        st.warning(
+            "Layers are strongly correlated, so they add little independent signal: "
+            + "; ".join(collinear)
+            + "."
+        )
+    scatter = _scatter_figure(layers, labels, class_codes, class_styles)
+    if scatter is None:
+        st.caption("Not enough shared finite pixels for a scatter plot.")
+    else:
+        st.plotly_chart(scatter, width="stretch", key="risk_scatter")
+    st.caption(
+        "Pearson r uses pixels finite in every layer. Scatter points are a capped random "
+        "sample of those pixels."
+        + (
+            f" Colours follow {class_label} at the browser date."
+            if class_label is not None
+            else ""
+        )
+        + " Correlation is unchanged by min-max scaling; inversion only flips its sign."
+    )
 
 
 def _render_risk_map(
     result: xr.DataArray,
     specs: list[dict],
-    start: object | None,
-    end: object | None,
-    mask_label: str | None,
+    layers: list[xr.DataArray],
     selected_date: object | None,
+    scatter_classification: Classification | None,
+    chosen: object,
 ) -> None:
     values = np.asarray(result.values, dtype=float)
     finite = np.isfinite(values)
@@ -1150,11 +1441,7 @@ def _render_risk_map(
                 (
                     f"Risk map · {selected_date}"
                     if selected_date is not None
-                    else (
-                        f"Risk map · {start} to {end}"
-                        if start is not None and end is not None
-                        else "Risk map · full time series"
-                    )
+                    else "Risk map · composed windows"
                 ),
                 "Risk",
                 stretch=False,
@@ -1169,10 +1456,10 @@ def _render_risk_map(
             width="stretch",
             key="risk_histogram",
         )
-    recipe = _risk_recipe(specs, start, end, mask_label, selected_date)
+    recipe = _risk_recipe(specs, selected_date)
     st.markdown("**Formula**")
     st.code(
-        _risk_formula(specs, mask_label, start, end, selected_date),
+        _risk_formula(specs, selected_date),
         language="text",
     )
     st.download_button(
@@ -1184,12 +1471,33 @@ def _render_risk_map(
     )
     with st.expander("Recipe YAML", expanded=False):
         st.code(recipe, language="yaml")
+    class_codes = None
+    class_styles = None
+    class_label = None
+    if scatter_classification is not None:
+        try:
+            codes = _cached_class_codes(
+                scatter_classification, str(chosen)
+            )
+            codes = align_to(layers[0], codes.astype(float), method="nearest")
+        except ValueError as error:
+            st.warning(f"Scatter colour unavailable: {error}")
+        else:
+            class_codes = np.asarray(codes.values).ravel()
+            class_styles = scatter_classification.styles
+            class_label = scatter_classification.label
+    _render_correlations(
+        layers,
+        _risk_layer_labels(specs),
+        class_codes,
+        class_styles,
+        class_label,
+    )
     st.caption(
-        "Reducers use the full available time series except AUC, which uses the selected date "
-        "window, and Selected date, which uses the browser date. AUC is trapezoidal in value-days. "
-        "Layers are inverted before scaling, then averaged with normalized weights. The result is "
-        "a heuristic index, not a calibrated prediction. Every layer must have a finite value at "
-        "a pixel for that pixel to receive a risk value."
+        "Each layer is reduced by its own statistic and window, then inverted and scaled. "
+        "Weights are normalized. The result is a heuristic index, not a calibrated "
+        "prediction. Every layer must have a finite value at a pixel for that pixel to "
+        "receive a risk value."
     )
 
 
@@ -2009,102 +2317,72 @@ st.divider()
 st.subheader("Risk map · weighted layers")
 with st.expander("Build a risk map", expanded=False):
     st.caption(
-        "Pick two layers. Aggregations use each variable's full time series except AUC, which "
-        "uses the optional date window. Selected date uses the browser date. Layers are optionally "
-        "inverted, scaled to [0, 1], then combined with weights. Static rasters such as HAND need "
-        "no aggregation."
+        "Pick one or more layers, adding as many as you need. Each temporal layer combines a "
+        "statistic (min, mean, median, max, percentile or integral) with a window (entire "
+        "series, date window, browser date, rolling months or calendar year). Rolling and "
+        "calendar-year windows are then summarized across windows. Layers are optionally "
+        "inverted, scaled to [0, 1], then combined with weights. Static rasters such as HAND "
+        "need no aggregation."
     )
+
+    def _add_risk_layer() -> None:
+        st.session_state["risk_layer_count"] += 1
+
+    st.session_state.setdefault("risk_layer_count", 2)
     risk_specs = [
         spec
         for spec in (
-            _risk_layer_controls(0, selected_datasets, selection, chosen),
-            _risk_layer_controls(1, selected_datasets, selection, chosen),
+            _risk_layer_controls(
+                index, selected_datasets, selection, chosen, date_options
+            )
+            for index in range(st.session_state["risk_layer_count"])
         )
         if spec is not None
     ]
+    st.button(
+        "+ Add layer",
+        key="risk_add_layer",
+        on_click=_add_risk_layer,
+        help="Append another layer to the weighted sum.",
+    )
 
-    needs_window = any(spec["reducer"] == "integral" for spec in risk_specs)
     selected_date = (
         chosen
-        if any(spec["reducer"] == "selected_date" for spec in risk_specs)
+        if any(spec["window"] == "browser_date" for spec in risk_specs)
         else None
     )
-    if needs_window:
-        if len(date_options) == 1:
-            risk_start = risk_end = date_options[0]
-            st.caption(f"AUC window: {risk_start}")
-        else:
-            window_columns = st.columns(2)
-            risk_start = window_columns[0].selectbox(
-                "AUC window start", date_options, index=0, format_func=str, key="risk_start"
-            )
-            risk_end = window_columns[1].selectbox(
-                "AUC window end",
-                date_options,
-                index=len(date_options) - 1,
-                format_func=str,
-                key="risk_end",
-            )
-    else:
-        risk_start = risk_end = None
-        st.caption(
-            "The selected reducers use the complete available time series. Choose Integral "
-            "(AUC) to set a date window, or Selected date to use the current browser date."
-        )
+    bad_windows = [
+        spec
+        for spec in risk_specs
+        if spec["window"] == "date_range" and spec["start"] > spec["end"]
+    ]
 
-    mask_on = False
-    mask_label = None
-    mask_class = None
-    mask_source = None
+    scatter_classification = None
     if classifications:
-        mask_on = st.checkbox(
-            "Restrict map to one class",
-            key="risk_mask_on",
-            help="Keep risk values only for pixels in the chosen class. Other pixels become "
-            "blank. Available sources follow the class variables selected in the sidebar.",
+        colour_labels = ["None"] + [item.label for item in classifications]
+        colour_key = "risk_scatter_class"
+        if st.session_state.get(colour_key) not in colour_labels:
+            st.session_state[colour_key] = "None"
+        colour_label = st.selectbox(
+            "Scatter colour by class",
+            colour_labels,
+            format_func=lambda label: (
+                "None (single colour)" if label == "None" else label
+            ),
+            key=colour_key,
+            help="Colour scatter points by a class map read at the browser date. The "
+            "risk map itself is not restricted.",
         )
-        if mask_on:
-            source_labels = [item.label for item in classifications]
-            current_source = st.session_state.get("risk_mask_source")
-            if current_source not in source_labels:
-                # Categorical land-cover maps are more useful as masks than the SCL fractions.
-                current_source = next(
-                    (item.label for item in classifications if item.label != "SCL"),
-                    classifications[0].label,
-                )
-            source_label = st.selectbox(
-                "Class source",
-                source_labels,
-                index=source_labels.index(current_source),
-                key="risk_mask_source",
-            )
-            mask_source = next(
-                item for item in classifications if item.label == source_label
-            )
-            source_labels_by_key = mask_source.labels()
-            class_keys = list(source_labels_by_key)
-            current_class = st.session_state.get("risk_mask_class")
-            if current_class not in class_keys:
-                current_class = class_keys[0]
-            mask_class = st.selectbox(
-                "Class",
-                class_keys,
-                index=class_keys.index(current_class),
-                format_func=lambda key: source_labels_by_key[key],
-                key="risk_mask_class",
-            )
-            mask_label = source_labels_by_key[mask_class]
+        scatter_classification = next(
+            (item for item in classifications if item.label == colour_label), None
+        )
 
     total_weight = sum(spec["weight"] for spec in risk_specs)
-    if needs_window and risk_start > risk_end:
-        st.warning("The window start is after its end.")
+    if bad_windows:
+        st.warning("A date window starts after its end.")
     if total_weight <= 0:
         st.warning("Give at least one layer a positive weight.")
-    ready = (
-        len(risk_specs) == 2
-        and total_weight > 0
-        and (not needs_window or risk_start <= risk_end)
-    )
+    ready = len(risk_specs) >= 1 and total_weight > 0 and not bad_windows
     build = st.button(
         "Build risk map", type="primary", key="risk_build", disabled=not ready
     )
@@ -2117,10 +2395,14 @@ with st.expander("Build a risk map", expanded=False):
                     str(spec["path"]),
                     spec["variable"],
                     spec["signature"],
-                    None if risk_start is None else str(risk_start),
-                    None if risk_end is None else str(risk_end),
-                    spec["reducer"],
-                    None if spec["reducer"] != "selected_date" else str(chosen),
+                    spec["statistic"],
+                    spec["window"],
+                    spec["summary"],
+                    None if spec["start"] is None else str(spec["start"]),
+                    None if spec["end"] is None else str(spec["end"]),
+                    str(chosen) if spec["window"] == "browser_date" else None,
+                    spec["months"],
+                    spec["percentile"],
                 )
                 if spec["invert"]:
                     values = invert_values(values)
@@ -2133,18 +2415,12 @@ with st.expander("Build a risk map", expanded=False):
             result = weighted_sum(
                 aligned, [spec["weight"] for spec in risk_specs]
             )
-            if mask_on and mask_class is not None and mask_source is not None:
-                mask = _class_mask(mask_source, mask_class, chosen)
-                mask = align_to(reference, mask.astype(float), method="nearest")
-                result = result.where(mask > 0)
             result.name = "risk"
             result.attrs = {}
             st.session_state["risk_map_state"] = {
                 "result": result,
                 "specs": risk_specs,
-                "start": risk_start,
-                "end": risk_end,
-                "mask": mask_label,
+                "layers": aligned,
                 "selected_date": selected_date,
             }
         except ValueError as error:
@@ -2164,13 +2440,13 @@ with st.expander("Build a risk map", expanded=False):
             _render_risk_map(
                 state["result"],
                 state["specs"],
-                state["start"],
-                state["end"],
-                state["mask"],
+                state["layers"],
                 state.get("selected_date"),
+                scatter_classification,
+                chosen,
             )
     else:
         st.caption(
-            "Choose two layers and press **Build risk map**. The output grid is layer 1's grid; "
-            "layer 2 is resampled onto it when the grids differ."
+            "Choose one or more layers and press **Build risk map**. The output grid is layer 1's "
+            "grid; other layers are resampled onto it when the grids differ."
         )

@@ -19,6 +19,30 @@ SCALINGS = {
     "minmax": "Min-max [0, 1]",
     "none": "None",
 }
+STATISTICS = {
+    "mean": "Mean",
+    "median": "Median",
+    "min": "Minimum",
+    "max": "Maximum",
+    "p25": "25th percentile",
+    "p75": "75th percentile",
+    "percentile": "Custom percentile",
+    "integral": "Integral (AUC, value-days)",
+}
+WINDOWS = {
+    "full": "Entire series",
+    "date_range": "Date window",
+    "browser_date": "Browser date",
+    "rolling": "Rolling window (months)",
+    "calendar_year": "Calendar year",
+}
+SUMMARIES = {
+    "value": "Value of the single window",
+    "max": "Maximum across windows",
+    "mean": "Mean across windows",
+    "median": "Median across windows",
+    "latest": "Latest window",
+}
 _TIME_DIMS = ("t", "time")
 
 
@@ -121,6 +145,225 @@ def reduce_time(
         return _with_crs(annual_means.max("_year", skipna=True), crs)
 
     raise ValueError(f"unknown reducer {reducer!r}")
+
+
+def aggregate_time(
+    data: xr.DataArray,
+    *,
+    statistic: str,
+    window: str,
+    summary: str = "value",
+    start: object | None = None,
+    end: object | None = None,
+    time_value: object | None = None,
+    months: int | None = None,
+    percentile: float | None = None,
+) -> xr.DataArray:
+    """Compose a time aggregation from a statistic, a window and a summary.
+
+    The statistic reduces one window to a map. ``full`` and ``date_range`` produce
+    one window, so their summary is ``value``. ``rolling`` makes one trailing
+    window per observed month, spanning that month plus the previous ``months - 1``;
+    ``calendar_year`` makes one window per year. Multi-window results are collapsed
+    by ``max``, ``mean``, ``median`` or ``latest`` (the window ending last).
+    ``integral`` replaces the statistic with trapezoidal AUC in value-days.
+    ``browser_date`` ignores the statistic and returns the exact slice.
+    """
+    if window not in WINDOWS:
+        raise ValueError(f"unknown window {window!r}")
+    if summary not in SUMMARIES:
+        raise ValueError(f"unknown summary {summary!r}")
+    if window != "browser_date" and statistic not in STATISTICS:
+        raise ValueError(f"unknown statistic {statistic!r}")
+    crs = data.rio.crs
+    time_dim = time_dimension(data)
+    if time_dim is None:
+        raise ValueError("time aggregation needs a time dimension")
+    times = np.asarray(data[time_dim].values).astype("datetime64[ns]")
+
+    if window == "browser_date":
+        if time_value is None:
+            raise ValueError("browser_date requires a time_value")
+        matches = np.flatnonzero(times == np.datetime64(time_value, "ns"))
+        if matches.size != 1:
+            raise ValueError(
+                f"selected date {time_value} appears {matches.size} times in the time axis"
+            )
+        return _with_crs(data.isel({time_dim: int(matches[0])}, drop=True), crs)
+
+    single = window in {"full", "date_range"}
+    if single and summary != "value":
+        raise ValueError("full or date_range windows use summary 'value'")
+    if not single and summary == "value":
+        raise ValueError(f"{window} needs a summary across windows")
+
+    selections = _window_selections(
+        times, window=window, start=start, end=end, months=months
+    )
+    windows = [
+        _reduce_window(
+            data.isel({time_dim: selection}),
+            statistic=statistic,
+            percentile=percentile,
+        )
+        for selection in selections
+    ]
+    if single:
+        return _with_crs(windows[0], crs)
+    if summary == "latest":
+        return _with_crs(windows[-1], crs)
+    if summary == "median":
+        stack = xr.concat(windows, dim="_window")
+        return _with_crs(stack.median("_window", skipna=True), crs)
+
+    accumulator = np.asarray(windows[0].values, dtype=float)
+    if summary == "max":
+        for result in windows[1:]:
+            accumulator = np.fmax(accumulator, np.asarray(result.values, dtype=float))
+        return _with_crs(windows[0].copy(data=accumulator), crs)
+
+    total = np.where(np.isfinite(accumulator), accumulator, 0.0)
+    count = np.isfinite(accumulator).astype(int)
+    for result in windows[1:]:
+        values = np.asarray(result.values, dtype=float)
+        finite = np.isfinite(values)
+        total = total + np.where(finite, values, 0.0)
+        count = count + finite
+    mean = np.where(count > 0, total / count, np.nan)
+    return _with_crs(windows[0].copy(data=mean), crs)
+
+
+def _window_selections(
+    times: np.ndarray,
+    *,
+    window: str,
+    start: object | None,
+    end: object | None,
+    months: int | None,
+) -> list[np.ndarray]:
+    if window == "full":
+        return [np.arange(times.size)]
+    if window == "date_range":
+        if start is None or end is None:
+            raise ValueError("date_range requires a start and end date")
+        keep = (times >= np.datetime64(start, "D")) & (
+            times < np.datetime64(end, "D") + np.timedelta64(1, "D")
+        )
+        if not keep.any():
+            raise ValueError("no periods inside the selected date window")
+        return [np.flatnonzero(keep)]
+    if window == "rolling":
+        if months is None or int(months) < 1:
+            raise ValueError("rolling needs a positive month count")
+        month_index = times.astype("datetime64[M]").astype(int)
+        return [
+            np.flatnonzero(
+                (month_index > anchor - int(months)) & (month_index <= anchor)
+            )
+            for anchor in np.unique(month_index)
+        ]
+    if window == "calendar_year":
+        years = times.astype("datetime64[Y]").astype(int)
+        return [
+            np.flatnonzero(years == year) for year in np.unique(years)
+        ]
+    raise ValueError(f"unknown window {window!r}")
+
+
+def _reduce_window(
+    window_data: xr.DataArray, *, statistic: str, percentile: float | None
+) -> xr.DataArray:
+    time_dim = time_dimension(window_data)
+    if time_dim is None:
+        raise ValueError("a window needs a time dimension")
+    if statistic == "integral":
+        times = np.asarray(window_data[time_dim].values).astype("datetime64[ns]")
+        if np.any(np.diff(times) <= np.timedelta64(0, "ns")):
+            raise ValueError("time coordinates must be strictly increasing")
+        values = np.asarray(
+            window_data.transpose(time_dim, ...).values, dtype=float
+        )
+        return window_data.isel({time_dim: 0}, drop=True).copy(
+            data=_trapezoid_auc(values, times)
+        )
+    if statistic in {"p25", "p75", "percentile"}:
+        if statistic == "percentile":
+            if percentile is None:
+                raise ValueError("custom percentile requires a percentile value")
+            fraction = float(percentile) / 100.0
+        else:
+            fraction = 0.25 if statistic == "p25" else 0.75
+        if not 0.0 <= fraction <= 1.0:
+            raise ValueError("percentile must lie between 0 and 100")
+        reduced = window_data.quantile(fraction, dim=time_dim, skipna=True)
+        return reduced.squeeze("quantile", drop=True) if "quantile" in reduced.dims else reduced
+    if statistic in {"min", "mean", "median", "max"}:
+        return getattr(window_data, statistic)(time_dim, skipna=True)
+    raise ValueError(f"unknown statistic {statistic!r}")
+
+
+def common_sample_positions(
+    layers: list[xr.DataArray], *, max_samples: int | None = None, seed: int = 0
+) -> np.ndarray:
+    """Flat pixel indices finite in every layer, optionally subsampled."""
+    return _finite_positions(
+        _layer_matrix(layers), max_samples=max_samples, seed=seed
+    )
+
+
+def common_samples(
+    layers: list[xr.DataArray], *, max_samples: int | None = None, seed: int = 0
+) -> np.ndarray:
+    """Flattened layer values at pixels finite in every layer, optionally subsampled."""
+    matrix = _layer_matrix(layers)
+    return matrix[
+        _finite_positions(matrix, max_samples=max_samples, seed=seed)
+    ]
+
+
+def _finite_positions(
+    matrix: np.ndarray, *, max_samples: int | None, seed: int
+) -> np.ndarray:
+    positions = np.flatnonzero(np.isfinite(matrix).all(axis=1))
+    if max_samples is not None and positions.size > max_samples:
+        rng = np.random.default_rng(seed)
+        chosen = rng.choice(positions.size, size=max_samples, replace=False)
+        positions = positions[np.sort(chosen)]
+    return positions
+
+
+def _layer_matrix(layers: list[xr.DataArray]) -> np.ndarray:
+    if not layers:
+        raise ValueError("give at least one layer")
+    shape = layers[0].shape
+    if any(layer.shape != shape for layer in layers[1:]):
+        raise ValueError("layers are not on the same grid")
+    return np.column_stack(
+        [np.asarray(layer.values, dtype=float).ravel() for layer in layers]
+    )
+
+
+def pairwise_correlations(
+    layers: list[xr.DataArray], *, max_samples: int = 20000, seed: int = 0
+) -> np.ndarray:
+    """Pearson correlation between every pair on shared finite pixels.
+
+    The diagonal is one. Pairs with fewer than two shared pixels or a constant
+    layer return NaN off the diagonal.
+    """
+    size = len(layers)
+    result = np.eye(size)
+    if size < 2:
+        return result
+    sample = common_samples(layers, max_samples=max_samples, seed=seed)
+    if sample.shape[0] < 2:
+        result[:] = np.nan
+        np.fill_diagonal(result, 1.0)
+        return result
+    with np.errstate(invalid="ignore", divide="ignore"):
+        correlations = np.corrcoef(sample, rowvar=False)
+    np.fill_diagonal(correlations, 1.0)
+    return correlations
 
 
 def _trapezoid_auc(values: np.ndarray, times: np.ndarray) -> np.ndarray:
