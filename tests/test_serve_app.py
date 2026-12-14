@@ -76,13 +76,27 @@ def run_app() -> AppTest:
 
 def test_app_explains_missing_derived_directory(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("SOBERANA_TOOLKIT_DERIVED", raising=False)
     app = run_app()
     assert "Derived-data directory not found" in app.error[0].value
+    assert "SOBERANA_TOOLKIT_DERIVED" in app.error[0].value
+
+
+def test_app_reads_derived_products_from_environment_path(project, monkeypatch):
+    elsewhere = project.parent / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.setenv("SOBERANA_TOOLKIT_DERIVED", str(project / "data" / "derived"))
+    app = run_app()
+    assert not app.error
+    products = [Path(option).name for option in app.selectbox[0].options]
+    assert products == ["dem", "s2_l2a_monthly"]
 
 
 def test_app_reports_empty_derived_directory(tmp_path, monkeypatch):
     (tmp_path / "data" / "derived").mkdir(parents=True)
     monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("SOBERANA_TOOLKIT_DERIVED", raising=False)
     app = run_app()
     assert "No NetCDF products found" in app.info[0].value
 
