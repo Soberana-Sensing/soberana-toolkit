@@ -648,19 +648,55 @@ def test_app_builds_a_weighted_risk_map(project):
     assert "Coverage" in labels
 
     keys = {chart.key for chart in app.get("plotly_chart")}
-    assert {"risk_map", "risk_histogram"} <= keys
+    assert {"risk_map", "risk_histogram", "risk_scatter"} <= keys
 
     code = "\n".join(block.value for block in app.get("code"))
     assert "weighted_sum" in code
-    assert "max(NDVI; full series)" in code
+    assert "mean(NDVI; full series)" in code
     assert "elevation" in code
+    assert any("Layer correlation" in block.value for block in app.markdown)
+
+
+def test_app_risk_map_flags_a_constant_layer(project):
+    app = run_app()
+    app.selectbox(key="risk_0_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="risk_0_variable").select("NDVI").run()
+    app.selectbox(key="risk_1_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="risk_1_variable").select("n_images").run()
+    app.button(key="risk_build").click().run()
+    assert not app.exception, [e.value for e in app.exception]
+    assert any(
+        "undefined for constant layer" in info.value for info in app.info
+    )
+    assert "risk_scatter" in {chart.key for chart in app.get("plotly_chart")}
+
+
+def test_app_adds_risk_layers_with_a_button(project):
+    app = run_app()
+    app.selectbox(key="risk_0_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="risk_0_variable").select("NDVI").run()
+    app.selectbox(key="risk_1_product").select(Path("data/derived/dem")).run()
+    app.selectbox(key="risk_1_variable").select("elevation").run()
+    assert "risk_2_product" not in {select.key for select in app.selectbox}
+
+    app.button(key="risk_add_layer").click().run()
+    assert "risk_2_product" in {select.key for select in app.selectbox}
+
+    app.selectbox(key="risk_2_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="risk_2_variable").select("n_valid").run()
+    app.button(key="risk_build").click().run()
+    assert not app.exception, [e.value for e in app.exception]
+
+    code = "\n".join(block.value for block in app.get("code"))
+    assert "n_valid" in code
+    assert code.count(" * ") == 3
 
 
 def test_app_builds_a_risk_map_at_the_selected_browser_date(project):
     app = run_app()
     app.selectbox(key="risk_0_product").select(Path("data/derived/s2_l2a_monthly")).run()
     app.selectbox(key="risk_0_variable").select("NDVI").run()
-    app.selectbox(key="risk_0_reducer").select("Value at selected browser date").run()
+    app.selectbox(key="risk_0_window").select("Browser date").run()
     app.selectbox(key="risk_1_product").select(Path("data/derived/dem")).run()
     app.selectbox(key="risk_1_variable").select("elevation").run()
     app.button(key="risk_build").click().run()
@@ -671,23 +707,38 @@ def test_app_builds_a_risk_map_at_the_selected_browser_date(project):
     assert "elevation" in code
 
 
-def test_app_only_shows_date_window_for_auc_layer(project):
+def test_app_risk_map_composes_a_date_window_integral(project):
     app = run_app()
     app.selectbox(key="risk_0_product").select(Path("data/derived/s2_l2a_monthly")).run()
     app.selectbox(key="risk_0_variable").select("NDVI").run()
-    reducer = app.selectbox(key="risk_0_reducer")
-    assert "Integral (AUC; needs a date window)" in reducer.options
-    assert "Maximum rolling 2-year integral (AUC)" in reducer.options
-    assert "Maximum rolling 2-year mean" not in reducer.options
-    reducer.select("Integral (AUC; needs a date window)").run()
-    assert not app.exception, [e.value for e in app.exception]
-    assert {select.key for select in app.selectbox} >= {"risk_start", "risk_end"}
-    app.selectbox(key="risk_start").select(date(2024, 2, 1)).run()
-    app.selectbox(key="risk_end").select(date(2024, 3, 1)).run()
+    app.selectbox(key="risk_0_window").select("Date window").run()
+    assert {select.key for select in app.selectbox} >= {"risk_0_start", "risk_0_end"}
+    app.selectbox(key="risk_0_start").select(date(2024, 2, 1)).run()
+    app.selectbox(key="risk_0_end").select(date(2024, 3, 1)).run()
+    statistic = app.selectbox(key="risk_0_statistic")
+    assert "Integral (AUC, value-days)" in statistic.options
+    assert "25th percentile" in statistic.options
+    statistic.select("Integral (AUC, value-days)").run()
     app.button(key="risk_build").click().run()
     assert not app.exception, [e.value for e in app.exception]
     code = "\n".join(block.value for block in app.get("code"))
     assert "AUC(NDVI; 2024-02-01 to 2024-03-01)" in code
+
+
+def test_app_risk_map_composes_a_rolling_integral(project):
+    app = run_app()
+    app.selectbox(key="risk_0_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="risk_0_variable").select("NDVI").run()
+    app.selectbox(key="risk_0_window").select("Rolling window (months)").run()
+    assert "risk_0_months" in {input.key for input in app.number_input}
+    assert "risk_0_summary" in {select.key for select in app.selectbox}
+    app.selectbox(key="risk_0_statistic").select("Integral (AUC, value-days)").run()
+    app.number_input(key="risk_0_months").set_value(2).run()
+    app.selectbox(key="risk_0_summary").select("Maximum across windows").run()
+    app.button(key="risk_build").click().run()
+    assert not app.exception, [e.value for e in app.exception]
+    code = "\n".join(block.value for block in app.get("code"))
+    assert "AUC(NDVI; rolling 2 months) -> max" in code
 
 
 def test_app_risk_map_marks_a_static_variable_as_static(project):
@@ -698,7 +749,7 @@ def test_app_risk_map_marks_a_static_variable_as_static(project):
     assert "Static raster: no date reduction." in [c.value for c in app.caption]
 
 
-def test_app_risk_map_can_mask_to_a_class(project):
+def test_app_risk_map_colours_scatter_by_class(project):
     landcover = project / "data" / "derived" / "landcover"
     landcover.mkdir()
     codes = np.array([[1.0, 2.0, np.nan, 3.0]] * Y.size)
@@ -708,18 +759,14 @@ def test_app_risk_map_can_mask_to_a_class(project):
     ).to_dataset().rio.write_crs("EPSG:32628").to_netcdf(landcover / "occsol.nc")
 
     app = run_app()
-    app.selectbox(key="classification").select("landcover").run()
-    app.checkbox(key="risk_mask_on").set_value(True).run()
-    app.selectbox(key="risk_mask_source").select("landcover").run()
-    app.selectbox(key="risk_mask_class").select("Forêt (forest)").run()
-    assert "Other pixels become blank." in app.checkbox(key="risk_mask_on").help
+    app.selectbox(key="risk_scatter_class").select("landcover").run()
     app.button(key="risk_build").click().run()
     assert not app.exception, [e.value for e in app.exception]
-    labels = [metric.label for metric in app.metric]
-    valid = app.metric[labels.index("Valid pixels")]
-    assert valid.value == "3"
-    code = "\n".join(block.value for block in app.get("code"))
-    assert "masked to Forêt (forest)" in code
+    assert not any(cb.key == "risk_mask_on" for cb in app.checkbox)
+
+    chart = next(c for c in app.get("plotly_chart") if c.key == "risk_scatter")
+    names = {trace.get("name") for trace in json.loads(chart.proto.spec)["data"]}
+    assert {"Savane (savanna)", "Forêt (forest)", "Mangrove (mangrove)"} <= names
 
 
 def test_app_ignores_binary_masks_and_offers_land_cover_classes(project):
@@ -745,13 +792,16 @@ def test_app_ignores_binary_masks_and_offers_land_cover_classes(project):
     assert "deltadtm · channel_mask" not in options
     assert "geosenegal_occsol_2015" in options
 
-    app.checkbox(key="risk_mask_on").set_value(True).run()
-    assert app.selectbox(key="risk_mask_source").value == "geosenegal_occsol_2015"
-    assert "Savane (savanna)" in app.selectbox(key="risk_mask_class").options
+    colour = app.selectbox(key="risk_scatter_class")
+    assert colour.value == "None"
+    assert "geosenegal_occsol_2015" in colour.options
+    assert "deltadtm · channel_mask" not in colour.options
     app.checkbox(key="variables_data/derived/geosenegal_occsol_2015_occsol").set_value(
         False
     ).run()
-    assert "geosenegal_occsol_2015" not in app.selectbox(key="risk_mask_source").options
+    assert "geosenegal_occsol_2015" not in app.selectbox(
+        key="risk_scatter_class"
+    ).options
 
 
 def test_app_panel_warns_when_variable_has_no_values_on_date(project):

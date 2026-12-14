@@ -4,8 +4,11 @@ import rioxarray  # noqa: F401
 import xarray as xr
 
 from soberana_toolkit.serve.risk import (
+    aggregate_time,
     align_to,
+    common_samples,
     invert_values,
+    pairwise_correlations,
     reduce_time,
     same_grid,
     scale_values,
@@ -138,7 +141,140 @@ def test_integral_requires_a_window_with_two_periods():
         reduce_time(data, start="2025-01-01", end="2025-12-01", reducer="integral")
 
 
-def test_scale_values_stretches_finite_values_and_keeps_nan():
+def test_aggregate_full_series_composes_a_statistic():
+    times = np.arange("2024-01-01", "2024-05-01", dtype="datetime64[M]")
+    values = np.broadcast_to(
+        np.arange(1, 5, dtype=float)[:, None, None], (4, Y.size, X.size)
+    )
+    data = _raster(values, times=times)
+
+    mean = aggregate_time(data, statistic="mean", window="full")
+    p25 = aggregate_time(data, statistic="p25", window="full")
+    custom = aggregate_time(
+        data, statistic="percentile", window="full", percentile=60
+    )
+
+    assert mean.values[0, 0] == pytest.approx(2.5)
+    assert p25.values[0, 0] == pytest.approx(1.75)
+    assert custom.values[0, 0] == pytest.approx(2.8)
+    assert str(mean.rio.crs) == "EPSG:32628"
+
+
+def test_aggregate_date_range_uses_inclusive_days():
+    times = np.arange("2024-01-01", "2024-05-01", dtype="datetime64[M]")
+    values = np.broadcast_to(
+        np.arange(1, 5, dtype=float)[:, None, None], (4, Y.size, X.size)
+    )
+    data = _raster(values, times=times)
+
+    reduced = aggregate_time(
+        data,
+        statistic="mean",
+        window="date_range",
+        start="2024-02-01",
+        end="2024-03-31",
+    )
+    assert reduced.values[0, 0] == pytest.approx(2.5)
+
+
+def test_aggregate_browser_date_returns_the_exact_slice():
+    times = np.array(["2024-01-01", "2024-02-01"], dtype="datetime64[ns]")
+    values = np.arange(2 * Y.size * X.size, dtype=float).reshape(2, Y.size, X.size)
+    data = _raster(values, times=times)
+
+    selected = aggregate_time(
+        data, statistic="value", window="browser_date", time_value="2024-02-01"
+    )
+    np.testing.assert_array_equal(selected.values, values[1])
+    with pytest.raises(ValueError, match="appears 0 times"):
+        aggregate_time(
+            data, statistic="value", window="browser_date", time_value="2024-03-01"
+        )
+
+
+def test_aggregate_rolling_window_then_maximum_and_latest():
+    times = np.arange("2024-01-01", "2024-07-01", dtype="datetime64[M]")
+    values = np.broadcast_to(
+        np.array([0.0, 0.0, 9.0, 0.0, 0.0, 0.0])[:, None, None],
+        (6, Y.size, X.size),
+    )
+    data = _raster(values, times=times)
+
+    maximum = aggregate_time(
+        data, statistic="mean", window="rolling", months=3, summary="max"
+    )
+    latest = aggregate_time(
+        data, statistic="mean", window="rolling", months=3, summary="latest"
+    )
+    mean = aggregate_time(
+        data, statistic="mean", window="rolling", months=3, summary="mean"
+    )
+
+    assert maximum.values[0, 0] == pytest.approx(3.0)
+    assert latest.values[0, 0] == pytest.approx(0.0)
+    assert mean.values[0, 0] == pytest.approx(1.5)
+
+
+def test_aggregate_rolling_integral_then_maximum():
+    times = np.array(
+        ["2024-01-01", "2024-02-01", "2024-03-01", "2024-04-01"],
+        dtype="datetime64[ns]",
+    )
+    values = np.ones((4, Y.size, X.size))
+    data = _raster(values, times=times)
+
+    reduced = aggregate_time(
+        data, statistic="integral", window="rolling", months=2, summary="max"
+    )
+    # Feb window covers 31 days, Mar 29 (leap year), Apr 30.
+    assert reduced.values[0, 0] == pytest.approx(31.0)
+
+
+def test_aggregate_calendar_year_mean_then_maximum():
+    times = np.array(
+        ["2019-01-01", "2019-06-01", "2020-01-01", "2020-06-01"],
+        dtype="datetime64[ns]",
+    )
+    values = np.array(
+        [[[1.0], [2.0]], [[3.0], [4.0]], [[5.0], [6.0]], [[5.0], [6.0]]]
+    )
+    data = _raster(values, times=times)
+
+    reduced = aggregate_time(
+        data, statistic="mean", window="calendar_year", summary="max"
+    )
+    np.testing.assert_allclose(reduced.values, [[5.0], [6.0]])
+
+
+def test_aggregate_rejects_inconsistent_window_and_summary():
+    times = np.arange("2024-01-01", "2024-04-01", dtype="datetime64[M]")
+    data = _raster(np.ones((3, Y.size, X.size)), times=times)
+
+    with pytest.raises(ValueError, match="summary 'value'"):
+        aggregate_time(data, statistic="mean", window="full", summary="max")
+    with pytest.raises(ValueError, match="needs a summary"):
+        aggregate_time(data, statistic="mean", window="rolling", months=2)
+    with pytest.raises(ValueError, match="positive month count"):
+        aggregate_time(
+            data, statistic="mean", window="rolling", months=0, summary="max"
+        )
+
+
+def test_common_samples_and_pairwise_correlations():
+    first = _raster(np.array([[1.0, 2.0], [3.0, 4.0]]))
+    second = _raster(np.array([[2.0, 4.0], [6.0, 8.0]]))
+    constant = _raster(np.full((2, 2), 5.0))
+
+    sample = common_samples([first, second])
+    assert sample.shape == (4, 2)
+    correlations = pairwise_correlations([first, second, constant])
+    assert correlations.shape == (3, 3)
+    assert correlations[0, 1] == pytest.approx(1.0)
+    assert np.isnan(correlations[0, 2])
+    np.testing.assert_array_equal(np.diag(correlations), 1.0)
+
+
+
     data = _raster(np.array([[1.0, 2.0], [3.0, np.nan]]))
     scaled = scale_values(data, "minmax")
     np.testing.assert_allclose(scaled.values, [[0.0, 0.5], [1.0, np.nan]], equal_nan=True)
