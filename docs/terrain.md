@@ -115,15 +115,25 @@ buffered DEM
   -> derive D8 flow directions
   -> accumulate upstream contributing area
   -> channel = upstream area >= stream threshold
-  -> HAND = elevation - elevation of the first downstream channel cell
-  -> clip to the AOI and reindex to the project's reference grid
+  -> HAND = filled elevation - filled elevation of the first downstream channel cell
+  -> crop to the reference grid (same axis order)
+  -> clip to the AOI, reprojecting the GeoJSON with the grid CRS
 ```
 
 Depression filling follows the priority-flood method of Wang and Liu (2006), as implemented by
-PyFlwDir. By default every depression is filled. `max_fill_depth_m` leaves depressions at or deeper
-than that depth unresolved. The change from filling is written as `conditioning_delta_m`; large
-values flag cells where the flow network is an artefact of the conditioning rather than the
-observed surface.
+PyFlwDir. HAND is measured on the **depression-filled** surface, matching the surface that produced
+the D8 directions; using the raw DEM there gives negative HAND wherever a depression was filled.
+By default every depression is filled. `max_fill_depth_m` leaves depressions at or deeper than that
+depth unresolved; cells whose downstream path ends in an unfilled interior pit that is not a
+channel are written as nodata, because there is no channel to measure against, and the count is
+recorded in the `unresolved_pit_cells` attribute. The change from filling is written as
+`conditioning_delta_m`; large values flag cells where the flow network is an artefact of the
+conditioning rather than the observed surface.
+
+`--clip-aoi` takes the target CRS from `--grid` (a name from `config/grids/` or a grid YAML); if
+`--grid` is omitted it uses the CRS of the routed raster. The GeoJSON's own `crs` member is used
+when present, otherwise RFC 7946's WGS84. The polygon is reprojected to the target CRS before
+masking, so the CRS is not hardcoded in the command.
 
 ### How channels are found
 
@@ -150,15 +160,16 @@ as a covariate.
 
 | Variable | Units | Meaning |
 |---|---|---|
-| `HAND` | m | Elevation above the first channel cell reached along the D8 downstream path. |
+| `HAND` | m | Filled elevation above the first channel cell reached along the D8 downstream path; nodata where the path ends in an unfilled non-channel pit. |
 | `channel_mask` | 0/1 | Cells where upstream area meets the threshold. |
 | `upstream_area_km2` | km² | D8 upstream contributing area. |
 | `conditioning_delta_m` | m | Depression-filled elevation minus input elevation. |
 
 The output attributes record the threshold, maximum fill depth, outlet rule, grid CRS, source file,
-and PyFlwDir version. `--reference-grid` routes over the buffer, then keeps the reference raster's
-exact coordinates and dimensions. `--clip-aoi` additionally masks to the AOI polygon and turns
-outside cells to NaN; without it the output stays valid across the whole rectangle. The buffer is
+`unresolved_pit_cells`, and PyFlwDir version. `--reference-grid` routes over the buffer, then keeps
+the reference raster's exact coordinates, dimensions and axis order. `--clip-aoi` additionally masks
+to the AOI polygon and turns outside cells to NaN; without it the output stays valid across the
+whole rectangle. The buffer is
 not a catchment boundary: compare results from a larger buffer before treating edge-adjacent values
 as stable.
 
