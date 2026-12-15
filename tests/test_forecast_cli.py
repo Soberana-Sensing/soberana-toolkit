@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pytest
 import rioxarray  # noqa: F401
 import xarray as xr
 import yaml
@@ -109,6 +110,17 @@ def test_forecast_run_builds_forecast_product(tmp_path, monkeypatch):
             "risk_forecast_climatology",
             "risk_climatology_variance",
         } <= set(dataset.data_vars)
+
+
+def test_forecast_run_requires_risk_components(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    config = _project(tmp_path)
+    data = yaml.safe_load(config.read_text())
+    del data["risk"]["components"]
+    config.write_text(yaml.safe_dump(data))
+
+    with pytest.raises(ValueError, match="components"):
+        build_forecast(config)
 
 
 def test_steps_build_score_diagnostics_and_seasonal_features(tmp_path, monkeypatch):
