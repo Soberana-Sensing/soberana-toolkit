@@ -141,6 +141,59 @@ def innovation_stats(z_series: np.ndarray) -> dict:
     }
 
 
+def stratified_summary(
+    values: np.ndarray,
+    stratum: np.ndarray,
+    *,
+    bins: int = 5,
+) -> list[dict]:
+    """Summarise ``values`` within quantile bins of a per-pixel stratum.
+
+    Rows carry bin index, stratum range, pixel count, and mean/median of the
+    values in the bin, over pixels finite in both arrays.
+    """
+    values = np.asarray(values, dtype=float).ravel()
+    stratum = np.asarray(stratum, dtype=float).ravel()
+    if values.shape != stratum.shape:
+        raise ValueError("values and stratum must share a shape")
+    if bins < 1:
+        raise ValueError("bins must be positive")
+    valid = np.isfinite(values) & np.isfinite(stratum)
+    if not valid.any():
+        return []
+    edges = np.unique(np.nanpercentile(stratum[valid], np.linspace(0, 100, bins + 1)))
+    if edges.size < 2:
+        return [
+            {
+                "bin": 0,
+                "lo": float(edges[0]),
+                "hi": float(edges[0]),
+                "count": int(valid.sum()),
+                "mean": float(np.mean(values[valid])),
+                "median": float(np.median(values[valid])),
+            }
+        ]
+    assignment = np.digitize(stratum[valid], edges[1:-1], right=False)
+    selected_values = values[valid]
+    rows = []
+    for index in range(edges.size - 1):
+        in_bin = assignment == index
+        if not in_bin.any():
+            continue
+        bin_values = selected_values[in_bin]
+        rows.append(
+            {
+                "bin": int(index),
+                "lo": float(edges[index]),
+                "hi": float(edges[index + 1]),
+                "count": int(in_bin.sum()),
+                "mean": float(np.mean(bin_values)),
+                "median": float(np.median(bin_values)),
+            }
+        )
+    return rows
+
+
 def p0_sensitivity(
     forecast_fn: Callable[[float], np.ndarray],
     scales: Iterable[float] = (0.1, 10.0),

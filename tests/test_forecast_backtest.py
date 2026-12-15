@@ -12,6 +12,7 @@ from soberana_toolkit.forecast.backtest import (
     monthly_mae,
     origin_innovation_summary,
     p0_sensitivity,
+    stratified_summary,
     summarise_metrics,
 )
 
@@ -89,6 +90,17 @@ def test_innovation_maps_variance_and_lag1_per_pixel():
     assert maps["innovation_variance"].values[0, 0] == pytest.approx(1.0, abs=0.35)
     assert maps["innovation_lag1"].values[0, 1] == pytest.approx(-1.0, abs=0.01)
     assert np.isnan(maps["innovation_lag1"].values[0, 2])
+
+
+def test_stratified_summary_bins_by_stratum_quantiles():
+    stratum = np.array([0.0] * 5 + [10.0] * 5 + [20.0] * 5)
+    values = np.array([1.0] * 5 + [2.0] * 5 + [4.0] * 5)
+
+    rows = stratified_summary(values, stratum, bins=3)
+
+    assert [row["count"] for row in rows] == [5, 5, 5]
+    assert [row["median"] for row in rows] == [1.0, 2.0, 4.0]
+    assert rows[0]["lo"] == 0.0 and rows[-1]["hi"] == 20.0
 
 
 def test_p0_sensitivity_scales_against_baseline():
