@@ -4,6 +4,7 @@ import rioxarray  # noqa: F401
 import xarray as xr
 
 from soberana_toolkit.forecast.climatology import (
+    climatology_anomalies,
     comparison_metrics,
     precipitation_seasons,
     same_month_climatology,
@@ -83,6 +84,18 @@ def test_same_month_climatology_median_and_variance():
 
     assert median.values[0, 0] == pytest.approx(2.0)
     assert variance.values[0, 0] == pytest.approx(4.0)
+
+
+def test_climatology_anomalies_use_prior_years_only():
+    values = np.full(36, 10.0)
+    values[[0, 12, 24]] = [0.0, 2.0, 4.0]
+
+    anomalies = climatology_anomalies(_monthly_series(values))
+
+    assert np.isnan(anomalies.values[0, 0, 0])
+    assert anomalies.values[12, 0, 0] == pytest.approx(2.0)
+    assert anomalies.values[24, 0, 0] == pytest.approx(3.0)
+    assert anomalies.values[13, 0, 0] == pytest.approx(0.0)
 
 
 def test_precipitation_seasons_find_wettest_contiguous_window():
