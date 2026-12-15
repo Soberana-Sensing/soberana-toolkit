@@ -12,9 +12,11 @@ import rioxarray  # noqa: F401
 import yaml
 
 from soberana_toolkit.forecast.backtest import (
+    innovation_stats,
     interval_coverage,
     metric_sums,
     metrics_from_sums,
+    origin_innovation_summary,
     summarise_metrics,
 )
 from soberana_toolkit.forecast.climatology import same_month_climatology
@@ -72,7 +74,9 @@ def run(
         )
 
     results = []
-    for target_index in range(first_target, length, origin_step):
+    origin_indices = list(range(first_target, length, origin_step))
+    z_series = np.full((len(origin_indices), int(risk.isel(t=0).size)), np.nan, dtype=np.float32)
+    for row, target_index in enumerate(origin_indices):
         origin = target_index - 1
         history = risk.isel(t=slice(0, origin + 1))
         actual = np.asarray(risk.isel(t=target_index).values, dtype=float)
@@ -108,6 +112,8 @@ def run(
         )
         error = direct_prediction[valid] - actual[valid]
         standard_error = np.sqrt(direct_variance[valid])
+        z_values = (actual[valid] - direct_prediction[valid]) / standard_error
+        z_series[row, valid.ravel()] = z_values.astype(np.float32)
         climatology_error = climatology[valid] - actual[valid]
         climatology_standard_error = np.sqrt(climatology_variance[valid])
         results.append(
@@ -127,6 +133,7 @@ def run(
                 "climatology_interval_95_coverage": interval_coverage(
                     climatology_error, climatology_standard_error, 1.959964
                 ),
+                "direct_innovation": origin_innovation_summary(z_values),
             }
         )
 
@@ -173,6 +180,7 @@ def run(
             "direct_mae_skill_vs_persistence": skill("direct_kalman"),
             "indirect_mae_skill_vs_persistence": skill("indirect_index_kalman"),
             "climatology_mae_skill_vs_persistence": skill("climatology"),
+            "direct_innovation_pooled": innovation_stats(z_series),
             **coverage,
         },
         "direct_beats_persistence": bool(
