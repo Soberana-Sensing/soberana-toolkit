@@ -76,6 +76,7 @@ def _project(tmp_path: Path) -> Path:
             "risk_score_path": "out/risk_score.nc",
             "diagnostics_path": "out/diagnostics.nc",
             "seasonal_features_path": "out/features.nc",
+            "innovation_maps_path": "out/innovation_maps.nc",
         },
         "tuning": {
             "train_end": "2023-12-01",
@@ -129,10 +130,11 @@ def test_steps_build_score_diagnostics_and_seasonal_features(tmp_path, monkeypat
 
     written = build_steps(config)
 
-    assert len(written) == 3
+    assert len(written) == 4
     assert all(path.is_file() for path in written)
-    metadata = json.loads((written[-1].parent / "run_metadata.json").read_text())
-    assert metadata["wet_months"] == [6, 7, 8, 9, 10, 11]
+    with xr.open_dataset(written[2], decode_coords="all") as features:
+        assert features.attrs["wet_months"] == "(6, 7, 8, 9, 10, 11)"
+    assert written[-1].name == "innovation_maps.nc"
 
 
 def test_backtest_run_and_tune_run_on_synthetic_series(tmp_path, monkeypatch):
@@ -155,6 +157,8 @@ def test_backtest_run_and_tune_run_on_synthetic_series(tmp_path, monkeypatch):
 
     backtest = json.loads(backtest_out.read_text())
     assert backtest["summary"]["climatology"]["mae"] is not None
+    assert backtest["summary"]["direct_innovation_pooled"]["count"] > 0
+    assert backtest["origins"][0]["direct_innovation"]["frac_abs_gt_2"] is not None
     tuning = json.loads(tune_out.read_text())
     assert tuning["fit"]["n_pixels"] == 4
     assert "tuned_minus_climatology" in tuning["bootstrap"]

@@ -1,13 +1,16 @@
 import numpy as np
 import pytest
+import xarray as xr
 
 from soberana_toolkit.forecast.backtest import (
     bootstrap_month_diff,
+    innovation_maps,
     innovation_stats,
     interval_coverage,
     metric_sums,
     metrics_from_sums,
     monthly_mae,
+    origin_innovation_summary,
     p0_sensitivity,
     summarise_metrics,
 )
@@ -52,6 +55,40 @@ def test_interval_coverage_and_innovation_stats():
     assert stats["count"] == 1200
     assert stats["variance"] == pytest.approx(1.0, abs=0.15)
     assert abs(stats["lag1_autocorrelation"]) < 0.15
+
+
+def test_origin_innovation_summary_counts_tails():
+    summary = origin_innovation_summary(np.array([0.0, 1.0, -1.0, 2.5, np.nan]))
+
+    assert summary["count"] == 4
+    assert summary["mean"] == pytest.approx(0.625)
+    assert summary["frac_abs_gt_2"] == pytest.approx(0.25)
+    assert summary["frac_abs_gt_3"] == 0.0
+
+
+def test_innovation_maps_variance_and_lag1_per_pixel():
+    rng = np.random.default_rng(1)
+    series = np.full((120, 1, 3), np.nan)
+    series[:, 0, 0] = rng.normal(size=120)
+    series[::2, 0, 1] = 1.0
+    series[1::2, 0, 1] = -1.0
+    series[:, 0, 2] = 0.5
+    innovation = xr.DataArray(
+        series,
+        dims=("t", "y", "x"),
+        coords={
+            "t": np.arange("2020-01", "2030-01", dtype="datetime64[M]"),
+            "y": [0.0],
+            "x": [0.0, 30.0, 60.0],
+        },
+        name="innovation_zscore",
+    )
+
+    maps = innovation_maps(innovation)
+
+    assert maps["innovation_variance"].values[0, 0] == pytest.approx(1.0, abs=0.35)
+    assert maps["innovation_lag1"].values[0, 1] == pytest.approx(-1.0, abs=0.01)
+    assert np.isnan(maps["innovation_lag1"].values[0, 2])
 
 
 def test_p0_sensitivity_scales_against_baseline():

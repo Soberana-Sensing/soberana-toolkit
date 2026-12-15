@@ -1,8 +1,10 @@
 """Rolling-origin forecast scoring helpers shared by project backtests."""
 
+import warnings
 from collections.abc import Callable, Iterable
 
 import numpy as np
+import xarray as xr
 
 
 def metric_sums(
@@ -154,3 +156,104 @@ def p0_sensitivity(
             "rms_change": float(np.sqrt(np.mean(change[finite] ** 2))) if finite.any() else None,
         }
     return result
+
+
+def origin_innovation_summary(z_values: np.ndarray) -> dict:
+    """Pooled innovation summary for one origin month across pixels."""
+    values = np.asarray(z_values, dtype=float)
+    finite = values[np.isfinite(values)]
+    if finite.size == 0:
+        return {
+            "count": 0,
+            "mean": None,
+            "median": None,
+            "variance": None,
+            "frac_abs_gt_2": None,
+            "frac_abs_gt_3": None,
+        }
+    return {
+        "count": int(finite.size),
+        "mean": float(finite.mean()),
+        "median": float(np.median(finite)),
+        "variance": float(np.var(finite, ddof=1)) if finite.size > 1 else None,
+        "frac_abs_gt_2": float((np.abs(finite) > 2).mean()),
+        "frac_abs_gt_3": float((np.abs(finite) > 3).mean()),
+    }
+
+
+def innovation_maps(innovation: xr.DataArray, *, time_dim: str = "t") -> xr.Dataset:
+    """Per-pixel innovation variance and lag-1 autocorrelation over time.
+
+    Well-calibrated white innovations give variance near 1 and lag-1 near 0.
+    Variance needs at least 3 finite values, lag-1 at least 10 finite
+    consecutive pairs, else NaN.
+    """
+    if time_dim not in innovation.dims:
+        raise ValueError(f"innovation series has no {time_dim!r} dimension")
+    ordered = innovation.transpose(time_dim, ...)
+    values = np.asarray(ordered.values, dtype=float)
+    spatial_shape = values.shape[1:]
+    flat = values.reshape(values.shape[0], -1)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=RuntimeWarning)
+        variance = np.nanvar(flat, axis=0, ddof=1)
+    counts = np.isfinite(flat).sum(axis=0)
+    variance = np.where(counts >= 3, variance, np.nan)
+
+    first = flat[:-1]
+    second = flat[1:]
+    pairs = np.isfinite(first) & np.isfinite(second)
+    first_clean = np.where(pairs, first, 0.0)
+    second_clean = np.where(pairs, second, 0.0)
+    n = pairs.sum(axis=0).astype(float)
+    sum_first = first_clean.sum(axis=0)
+    sum_second = second_clean.sum(axis=0)
+    sum_first2 = (first_clean**2).sum(axis=0)
+    sum_second2 = (second_clean**2).sum(axis=0)
+    sum_cross = (first_clean * second_clean).sum(axis=0)
+    numerator = n * sum_cross - sum_first * sum_second
+    denominator = np.sqrt(
+        np.maximum(n * sum_first2 - sum_first**2, 0.0)
+        * np.maximum(n * sum_second2 - sum_second**2, 0.0)
+    )
+    lag1 = np.divide(
+        numerator,
+        denominator,
+        out=np.full(numerator.shape, np.nan),
+        where=(n >= 10) & (denominator > 0),
+    )
+
+    def layer(values_flat: np.ndarray, name: str, description: str) -> xr.DataArray:
+        result = ordered.isel({time_dim: 0}, drop=True).copy(
+            data=values_flat.reshape(spatial_shape)
+        )
+        result.name = name
+        result.attrs = dict(innovation.attrs)
+        result.attrs["description"] = description
+        return result
+
+    return xr.Dataset(
+        {
+            "innovation_variance": layer(
+                variance,
+                "innovation_variance",
+                "Per-pixel variance of standardized innovations over time; near 1 if calibrated.",
+            ),
+            "innovation_lag1": layer(
+                lag1,
+                "innovation_lag1",
+                "Per-pixel lag-1 autocorrelation of standardized innovations; near 0 if white.",
+            ),
+        },
+        attrs={
+            "source_window": (
+                f"{str(ordered[time_dim].values[0])[:10]} to "
+                f"{str(ordered[time_dim].values[-1])[:10]} (monthly)"
+            ),
+            "interpretation": (
+                "Innovation diagnostics for a Kalman filter. Variance near 1 and "
+                "lag-1 near 0 indicate a well-specified filter."
+            ),
+        },
+    )

@@ -11,6 +11,7 @@ import rioxarray  # noqa: F401
 import xarray as xr
 import yaml
 
+from soberana_toolkit.forecast.backtest import innovation_maps
 from soberana_toolkit.forecast.climatology import (
     precipitation_seasons,
     seasonal_risk_features,
@@ -155,6 +156,25 @@ def build(config_path: Path) -> list[Path]:
         )
     )
     print(f"wet months {wet_months}; dry months {dry_months}")
+
+    if steps.get("innovation_maps_path"):
+        maps = innovation_maps(diagnostics["risk_innovation_zscore"])
+        maps.attrs["risk_formula"] = risk.attrs["formula"]
+        written.append(
+            _write(
+                maps,
+                Path(steps["innovation_maps_path"]),
+                {
+                    "name": "innovation_maps",
+                    "source_window": window,
+                    "model": model,
+                    "interpretation": (
+                        "Per-pixel innovation variance (near 1 if calibrated) and "
+                        "lag-1 autocorrelation (near 0 if white) over the series."
+                    ),
+                },
+            )
+        )
     return written
 
 
