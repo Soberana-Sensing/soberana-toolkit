@@ -2544,7 +2544,7 @@ with st.expander("Build a risk map", expanded=False):
     def _add_risk_layer() -> None:
         st.session_state["risk_layer_count"] += 1
 
-    st.session_state.setdefault("risk_layer_count", 2)
+    st.session_state.setdefault("risk_layer_count", 1)
     risk_specs = [
         spec
         for spec in (
