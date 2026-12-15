@@ -6,7 +6,10 @@ finite observations are NaN.
 """
 
 import warnings
+from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
 
 import numpy as np
 import xarray as xr
@@ -115,6 +118,104 @@ def trailing_features(
             {"statistic": name, "window_months": spec.months}
         )
     return dataset
+
+
+def months_in_year(year: int) -> np.ndarray:
+    """First-of-month coordinates January to December of ``year``."""
+    return np.array([f"{year}-{month:02d}-01" for month in range(1, 13)], dtype="datetime64[D]")
+
+
+def _entry_parts(entry) -> tuple[str, str]:
+    if isinstance(entry, str):
+        if "/" not in entry:
+            raise ValueError(f"entry must be 'product/variable', got {entry!r}")
+        product, variable = entry.split("/", 1)
+        return product, variable
+    return str(entry["product"]), str(entry["variable"])
+
+
+def build_feature_stack(
+    config: Mapping,
+    derived_dir: Path,
+    *,
+    months: np.ndarray | None = None,
+) -> xr.Dataset:
+    """Assemble a trailing-window feature stack from config-listed products.
+
+    Config schema::
+
+        {
+          "window_months": 24, "min_window_months": 6,
+          "statistics": ["mean", "min", "max"],
+          "temporal": [{"product": "s2_l2a_monthly", "variable": "NDVI"}, ...],
+          "static": ["dem_glo30/dem", ...],
+        }
+
+    Entries may also be ``"product/variable"`` strings. Temporal variables are
+    read from ``derived_dir/<product>/<variable>.nc`` and aggregated with
+    :class:`WindowSpec`. Static variables are broadcast over the output months
+    and must share the monthly stack coordinates exactly.
+    """
+    spec = WindowSpec(
+        months=int(config.get("window_months", 24)),
+        min_months=int(config.get("min_window_months", 6)),
+        statistics=tuple(config.get("statistics", ("mean", "min", "max"))),
+    )
+    spec.validate()
+
+    pieces = []
+    for entry in config.get("temporal", []):
+        product, variable = _entry_parts(entry)
+        path = derived_dir / product / f"{variable}.nc"
+        with xr.open_dataset(path, decode_coords="all") as dataset:
+            if variable not in dataset.data_vars:
+                raise KeyError(f"{path}: missing {variable!r}")
+            data = dataset[variable].load()
+        pieces.append(trailing_features(data, spec, months=months))
+    if not pieces:
+        raise ValueError("config lists no temporal variables")
+
+    base = pieces[0]
+    for piece in pieces[1:]:
+        base = base.merge(piece)
+
+    times = base["t"].values
+    for entry in config.get("static", []):
+        product, variable = _entry_parts(entry)
+        path = derived_dir / product / f"{variable}.nc"
+        with xr.open_dataset(path, decode_coords="all") as dataset:
+            if variable not in dataset.data_vars:
+                spatial = [
+                    name
+                    for name, value in dataset.data_vars.items()
+                    if "x" in value.dims and "y" in value.dims
+                ]
+                if not spatial:
+                    raise KeyError(f"{path}: no spatial variable")
+                variable = spatial[0]
+            values = np.asarray(dataset[variable].values, dtype=np.float32)
+            static_x = dataset["x"].values
+            static_y = dataset["y"].values
+        if not np.array_equal(static_x, base["x"].values) or not np.array_equal(
+            static_y, base["y"].values
+        ):
+            raise ValueError(f"{path}: coordinates do not match the monthly stack")
+        feature_name = f"{product}_{variable}"
+        base[feature_name] = (
+            ("t", "y", "x"),
+            np.broadcast_to(values, (times.size, *values.shape)).copy(),
+            {"source": str(path)},
+        )
+
+    base.attrs.update(
+        {
+            "window_months": spec.months,
+            "min_months": spec.min_months,
+            "statistics": ",".join(spec.statistics),
+            "generated_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+    )
+    return base
 
 
 def _output_indices(
