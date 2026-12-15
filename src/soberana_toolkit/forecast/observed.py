@@ -25,6 +25,7 @@ FORECAST_VARIABLES = (
     "risk_forecast_kalman",
     "risk_forecast_persistence",
     "risk_forecast_climatology",
+    "risk_forecast_anomaly_ar1",
 )
 
 
