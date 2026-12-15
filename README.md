@@ -141,7 +141,9 @@ The recipe and formula are shown with the map, along with a Pearson correlation 
 plots for detecting collinear layers, and the recipe can be downloaded as YAML. Scatter points can
 optionally be coloured by a selected class map such as `geosenegal_occsol`; binary masks such as
 channel/not-channel are excluded as class sources. The risk map itself is never restricted by that
-class.
+class. Single-slice products (for example a one-month snapshot) can be plotted with the risk
+colour scale, and any two maps — built weighted maps and snapshots in any combination — can be
+differenced to show left minus right with shared-pixel difference statistics.
 
 This is an exploratory overlay, not a calibrated salinity model. See
 [`docs/risk-map.md`](docs/risk-map.md) for the pipeline, the multi-year CRSI reducer, and the

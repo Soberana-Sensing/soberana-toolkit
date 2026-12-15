@@ -86,6 +86,19 @@ def write_single_slice_product(project):
     )
 
 
+def write_snapshot_pair(project):
+    """Two constant one-slice snapshots dated 2026-01-01, values 0.2 and 0.7."""
+    snapshots = project / "data" / "derived" / "snapshot_pair"
+    snapshots.mkdir(parents=True)
+    for name, value in (("snap_a", 0.2), ("snap_b", 0.7)):
+        write_monthly(
+            snapshots / f"{name}.nc",
+            name,
+            np.full((1, Y.size, X.size), value),
+            times=np.array(["2026-01-01"], dtype="datetime64[ns]"),
+        )
+
+
 def test_app_explains_missing_derived_directory(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("SOBERANA_TOOLKIT_DERIVED", raising=False)
@@ -139,6 +152,60 @@ def test_app_risk_map_uses_single_slice_product_as_static_layer(project):
     code = "\n".join(block.value for block in app.get("code"))
     assert "snapshot_value(2026-01-01)" in code
     assert "slice_date" in code and "2026-01-01" in code
+
+
+def test_app_plots_snapshot_with_risk_colour_scale(project):
+    write_snapshot_pair(project)
+
+    app = run_app()
+    app.selectbox(key="risk_snapshot").select(
+        "snapshot_pair · snap_a (2026-01-01)"
+    ).run()
+
+    assert not app.exception, [e.value for e in app.exception]
+    chart = next(c for c in app.get("plotly_chart") if c.key == "risk_snapshot_map")
+    # Plotly expands the named RdYlGn_r scale to RGB stops in the spec.
+    assert "rgb(0,104,55)" in chart.proto.spec
+    assert "2026-01-01" in chart.proto.spec
+
+
+def test_app_diffs_two_snapshot_maps(project):
+    write_snapshot_pair(project)
+
+    app = run_app()
+    app.selectbox(key="risk_diff_left").select(
+        "snapshot_pair · snap_a (2026-01-01)"
+    ).run()
+    app.selectbox(key="risk_diff_right").select(
+        "snapshot_pair · snap_b (2026-01-01)"
+    ).run()
+
+    assert not app.exception, [e.value for e in app.exception]
+    chart = next(c for c in app.get("plotly_chart") if c.key == "risk_diff_map")
+    assert "Difference" in chart.proto.spec
+    # Plotly expands the named RdBu_r scale to RGB stops in the spec.
+    assert "rgb(5,48,97)" in chart.proto.spec
+    metrics = {metric.label: metric.value for metric in app.metric}
+    assert metrics["Mean difference"] == "-0.50"
+    assert metrics["Mean |difference|"] == "0.50"
+
+
+def test_app_diffs_built_risk_map_against_snapshot(project):
+    write_snapshot_pair(project)
+
+    app = run_app()
+    app.selectbox(key="risk_0_product").select(Path("data/derived/s2_l2a_monthly")).run()
+    app.selectbox(key="risk_0_variable").select("NDVI").run()
+    app.selectbox(key="risk_1_product").select(Path("data/derived/dem")).run()
+    app.selectbox(key="risk_1_variable").select("elevation").run()
+    app.button(key="risk_build").click().run()
+    app.selectbox(key="risk_diff_left").select("Built risk map").run()
+    app.selectbox(key="risk_diff_right").select(
+        "snapshot_pair · snap_b (2026-01-01)"
+    ).run()
+
+    assert not app.exception, [e.value for e in app.exception]
+    assert "risk_diff_map" in {chart.key for chart in app.get("plotly_chart")}
 
 
 def test_app_reports_empty_derived_directory(tmp_path, monkeypatch):

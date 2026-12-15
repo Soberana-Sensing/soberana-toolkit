@@ -115,6 +115,13 @@ risk layer should invert it: higher CRSI means healthier canopy and lower risk.
    not restricted.
 4. Press **Build risk map**. The section shows the map, its distribution, coverage counts, the
    formula, the layer correlation matrix and scatter plots, and offers the recipe as YAML.
+5. Optionally plot a single-slice snapshot (for example a forecast product holding one target
+   month) with **Forecast snapshot map**; it uses the risk colour scale and is labelled with its
+   slice date, regardless of the browser date.
+6. Optionally use **Compare maps** to difference two maps: the built weighted map and/or two
+   snapshots, shown as left minus right on a diverging colour scale centred on zero, with shared
+   pixel count, mean difference, mean absolute difference, and share of pixels differing by more
+   than 0.1.
 
 The formula is shown in pipeline order, for example:
 
