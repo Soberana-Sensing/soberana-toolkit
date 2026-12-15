@@ -248,7 +248,7 @@ def _is_temporal(path: str, variable: str, signature: tuple[int, int]) -> bool:
 
 @st.cache_data(show_spinner=False)
 def _slice_date(path: str, variable: str, signature: tuple[int, int]) -> str | None:
-    """Date of a lone time slice (e.g. a forecast snapshot), else None."""
+    """Date of a lone time slice (e.g. a one-month snapshot), else None."""
     with open_netcdf(path) as dataset:
         data = dataset[variable]
         time_dim = _time_dim(data)
@@ -320,7 +320,7 @@ def _time_dim(data: xr.DataArray) -> str | None:
 def _time_index(values: np.ndarray, chosen: object) -> int:
     days = np.asarray(values).astype("datetime64[D]")
     if days.size == 1:
-        # A lone slice (e.g. a forecast snapshot) has no date choice to make.
+        # A lone slice (e.g. a one-month snapshot) has no date choice to make.
         return 0
     matches = np.flatnonzero(days == np.datetime64(chosen, "D"))
     if matches.size == 1:

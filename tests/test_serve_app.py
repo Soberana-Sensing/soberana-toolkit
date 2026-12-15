@@ -74,13 +74,13 @@ def run_app() -> AppTest:
     return app
 
 
-def write_single_slice_forecast(project):
-    """A forecast snapshot dated 2026-01-01, outside the 2024 fixture timeline."""
-    forecast = project / "data" / "derived" / "salinity_forecast"
-    forecast.mkdir(parents=True)
+def write_single_slice_product(project):
+    """A one-slice product dated 2026-01-01, outside the 2024 fixture timeline."""
+    snapshot = project / "data" / "derived" / "single_slice_snapshot"
+    snapshot.mkdir(parents=True)
     write_monthly(
-        forecast / "forecast_value.nc",
-        "forecast_value",
+        snapshot / "snapshot_value.nc",
+        "snapshot_value",
         np.full((1, Y.size, X.size), 0.5),
         times=np.array(["2026-01-01"], dtype="datetime64[ns]"),
     )
@@ -105,12 +105,12 @@ def test_app_reads_derived_products_from_environment_path(project, monkeypatch):
     assert products == ["dem", "s2_l2a_monthly"]
 
 
-def test_app_shows_single_slice_forecast_product(project):
-    write_single_slice_forecast(project)
+def test_app_shows_single_slice_product(project):
+    write_single_slice_product(project)
 
     app = run_app()
-    app.selectbox(key="product_0").select(Path("data/derived/salinity_forecast")).run()
-    app.selectbox(key="variable_0").select("forecast_value").run()
+    app.selectbox(key="product_0").select(Path("data/derived/single_slice_snapshot")).run()
+    app.selectbox(key="variable_0").select("snapshot_value").run()
 
     assert not app.exception, [e.value for e in app.exception]
     assert not any("no slice" in warning.value for warning in app.warning)
@@ -118,14 +118,14 @@ def test_app_shows_single_slice_forecast_product(project):
     assert "2026-01-01" in chart.proto.spec
 
 
-def test_app_risk_map_uses_single_slice_forecast_as_static_layer(project):
-    write_single_slice_forecast(project)
+def test_app_risk_map_uses_single_slice_product_as_static_layer(project):
+    write_single_slice_product(project)
 
     app = run_app()
     app.selectbox(key="risk_0_product").select(
-        Path("data/derived/salinity_forecast")
+        Path("data/derived/single_slice_snapshot")
     ).run()
-    app.selectbox(key="risk_0_variable").select("forecast_value").run()
+    app.selectbox(key="risk_0_variable").select("snapshot_value").run()
     assert any(
         "Single-slice raster for 2026-01-01" in caption.value
         for caption in app.caption
@@ -137,7 +137,7 @@ def test_app_risk_map_uses_single_slice_forecast_as_static_layer(project):
     assert not app.exception, [e.value for e in app.exception]
     assert "risk_map" in {chart.key for chart in app.get("plotly_chart")}
     code = "\n".join(block.value for block in app.get("code"))
-    assert "forecast_value(2026-01-01)" in code
+    assert "snapshot_value(2026-01-01)" in code
     assert "slice_date" in code and "2026-01-01" in code
 
 
