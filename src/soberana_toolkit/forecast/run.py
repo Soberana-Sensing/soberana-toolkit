@@ -4,7 +4,8 @@ Config schema (YAML): ``inputs`` maps names to ``{path, variable}``;
 ``risk`` holds ``components`` (name -> direction +1/-1), ``weights``, and
 percentile bounds; ``model`` holds transform, variances, and optional
 ``harmonics``/``trend``; ``selected_forecast`` is kalman, persistence,
-climatology, or anomaly_ar1; optional ``anomaly`` section holds
+climatology, or anomaly_ar1 (see :func:`anomaly_forecast`); optional
+``anomaly`` section holds
 ``stratum_variable`` (a static input key) and ``bins`` for per-stratum AR(1)
 coefficients; ``output.path`` is the target product.
 
@@ -71,7 +72,7 @@ def _pooled_ar1(anomalies: xr.DataArray, mask: np.ndarray | None = None) -> floa
     return float(np.clip((first[pairs] * second[pairs]).sum() / denominator, -0.95, 0.95))
 
 
-def _anomaly_forecast(
+def anomaly_forecast(
     risk: xr.DataArray,
     climatology_median: xr.DataArray,
     coordinates: dict,
@@ -200,7 +201,7 @@ def build(config_path: Path) -> Path:
         if stratum_key not in static_layers:
             raise ValueError(f"anomaly stratum_variable {stratum_key!r} is not a static input")
         stratum_values = np.asarray(static_layers[stratum_key].values, dtype=float)
-    anomaly_forecast, anomaly_info = _anomaly_forecast(
+    anomaly_result, anomaly_info = anomaly_forecast(
         risk,
         climatology_median,
         coordinates,
@@ -213,7 +214,7 @@ def build(config_path: Path) -> Path:
         "kalman": kalman["risk_forecast_kalman"],
         "persistence": persistence,
         "climatology": climatology,
-        "anomaly_ar1": anomaly_forecast,
+        "anomaly_ar1": anomaly_result,
     }.get(selected_name)
     if selected_source is None:
         raise ValueError(f"unknown selected_forecast: {selected_name}")
@@ -228,7 +229,7 @@ def build(config_path: Path) -> Path:
         persistence.to_dataset(),
         climatology.to_dataset(),
         climatology_variance.to_dataset(),
-        anomaly_forecast.to_dataset(),
+        anomaly_result.to_dataset(),
         selected.to_dataset(),
     ]
     for layer in static_layers.values():
