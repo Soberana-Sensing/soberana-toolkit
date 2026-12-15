@@ -65,3 +65,13 @@ def test_write_product_roundtrip_and_metadata(tmp_path):
         np.testing.assert_allclose(reopened["value"].values, [[1.0, 2.0]])
     metadata = json.loads((output.parent / "run_metadata.json").read_text())
     assert metadata == {"name": "demo", "n": 2}
+
+
+def test_write_product_without_metadata_writes_no_sidecar(tmp_path):
+    dataset = _raster([[1.0]]).to_dataset()
+    output = tmp_path / "bare.nc"
+
+    write_product(dataset, output, None)
+
+    assert output.is_file()
+    assert not (output.parent / "run_metadata.json").exists()
