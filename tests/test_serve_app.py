@@ -143,6 +143,7 @@ def test_app_risk_map_uses_single_slice_product_as_static_layer(project):
         "Single-slice raster for 2026-01-01" in caption.value
         for caption in app.caption
     )
+    app.button(key="risk_add_layer").click().run()
     app.selectbox(key="risk_1_product").select(Path("data/derived/dem")).run()
     app.selectbox(key="risk_1_variable").select("elevation").run()
     app.button(key="risk_build").click().run()
@@ -196,6 +197,7 @@ def test_app_diffs_built_risk_map_against_snapshot(project):
     app = run_app()
     app.selectbox(key="risk_0_product").select(Path("data/derived/s2_l2a_monthly")).run()
     app.selectbox(key="risk_0_variable").select("NDVI").run()
+    app.button(key="risk_add_layer").click().run()
     app.selectbox(key="risk_1_product").select(Path("data/derived/dem")).run()
     app.selectbox(key="risk_1_variable").select("elevation").run()
     app.button(key="risk_build").click().run()
@@ -766,6 +768,7 @@ def test_app_builds_a_weighted_risk_map(project):
     app = run_app()
     app.selectbox(key="risk_0_product").select(Path("data/derived/s2_l2a_monthly")).run()
     app.selectbox(key="risk_0_variable").select("NDVI").run()
+    app.button(key="risk_add_layer").click().run()
     app.selectbox(key="risk_1_product").select(Path("data/derived/dem")).run()
     app.selectbox(key="risk_1_variable").select("elevation").run()
     app.button(key="risk_build").click().run()
@@ -790,6 +793,7 @@ def test_app_risk_map_flags_a_constant_layer(project):
     app = run_app()
     app.selectbox(key="risk_0_product").select(Path("data/derived/s2_l2a_monthly")).run()
     app.selectbox(key="risk_0_variable").select("NDVI").run()
+    app.button(key="risk_add_layer").click().run()
     app.selectbox(key="risk_1_product").select(Path("data/derived/s2_l2a_monthly")).run()
     app.selectbox(key="risk_1_variable").select("n_images").run()
     app.button(key="risk_build").click().run()
@@ -804,6 +808,10 @@ def test_app_adds_risk_layers_with_a_button(project):
     app = run_app()
     app.selectbox(key="risk_0_product").select(Path("data/derived/s2_l2a_monthly")).run()
     app.selectbox(key="risk_0_variable").select("NDVI").run()
+    assert "risk_1_product" not in {select.key for select in app.selectbox}
+
+    app.button(key="risk_add_layer").click().run()
+    assert "risk_1_product" in {select.key for select in app.selectbox}
     app.selectbox(key="risk_1_product").select(Path("data/derived/dem")).run()
     app.selectbox(key="risk_1_variable").select("elevation").run()
     assert "risk_2_product" not in {select.key for select in app.selectbox}
@@ -826,6 +834,7 @@ def test_app_builds_a_risk_map_at_the_selected_browser_date(project):
     app.selectbox(key="risk_0_product").select(Path("data/derived/s2_l2a_monthly")).run()
     app.selectbox(key="risk_0_variable").select("NDVI").run()
     app.selectbox(key="risk_0_window").select("Browser date").run()
+    app.button(key="risk_add_layer").click().run()
     app.selectbox(key="risk_1_product").select(Path("data/derived/dem")).run()
     app.selectbox(key="risk_1_variable").select("elevation").run()
     app.button(key="risk_build").click().run()
@@ -872,8 +881,8 @@ def test_app_risk_map_composes_a_rolling_integral(project):
 
 def test_app_risk_map_marks_a_static_variable_as_static(project):
     app = run_app()
-    app.selectbox(key="risk_1_product").select(Path("data/derived/dem")).run()
-    app.selectbox(key="risk_1_variable").select("elevation").run()
+    app.selectbox(key="risk_0_product").select(Path("data/derived/dem")).run()
+    app.selectbox(key="risk_0_variable").select("elevation").run()
     assert not app.exception
     assert "Static raster: no date reduction." in [c.value for c in app.caption]
 
@@ -889,6 +898,7 @@ def test_app_risk_map_colours_scatter_by_class(project):
 
     app = run_app()
     app.selectbox(key="risk_scatter_class").select("landcover").run()
+    app.button(key="risk_add_layer").click().run()
     app.button(key="risk_build").click().run()
     assert not app.exception, [e.value for e in app.exception]
     assert not any(cb.key == "risk_mask_on" for cb in app.checkbox)
@@ -912,6 +922,7 @@ def test_app_risk_map_legend_names_classes_in_a_three_layer_scatter(project):
 
     app = run_app()
     app.selectbox(key="risk_scatter_class").select("landcover").run()
+    app.button(key="risk_add_layer").click().run()
     app.button(key="risk_add_layer").click().run()
     app.selectbox(key="risk_2_product").select(Path("data/derived/s2_l2a_monthly")).run()
     app.selectbox(key="risk_2_variable").select("n_valid").run()
