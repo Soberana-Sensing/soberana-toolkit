@@ -1492,6 +1492,135 @@ def _render_correlations(
     )
 
 
+def _single_slice_options(
+    datasets: list[Path], selection: dict[Path, tuple[str, ...]]
+) -> dict[str, tuple[Path, str, str]]:
+    """Single-slice variables (e.g. one-month snapshots), labelled with their date."""
+    options = {}
+    for product in datasets:
+        files = discover_dataset_variables(product)
+        for name in _risk_variables(files, selection.get(product)):
+            path = files[name]
+            stat = path.stat()
+            slice_date = _slice_date(str(path), name, (stat.st_mtime_ns, stat.st_size))
+            if slice_date is not None:
+                options[f"{product.name} · {name} ({slice_date})"] = (path, name, slice_date)
+    return options
+
+
+def _risk_limits(data: xr.DataArray) -> tuple[float, float] | None:
+    values = np.asarray(data.values, dtype=float)
+    finite = values[np.isfinite(values)]
+    if finite.size and finite.min() >= 0.0 and finite.max() <= 1.0:
+        return (0.0, 1.0)
+    return None
+
+
+def _snapshot_selector(
+    label: str, key: str, labels: list[str], help: str | None = None
+) -> str:
+    options = ["None"] + labels
+    if st.session_state.get(key) not in options:
+        st.session_state[key] = "None"
+    return st.selectbox(label, options, key=key, help=help)
+
+
+def _render_snapshot_map(
+    options: dict[str, tuple[Path, str, str]], chosen: object
+) -> None:
+    if not options:
+        return
+    choice = _snapshot_selector(
+        "Forecast snapshot map",
+        "risk_snapshot",
+        sorted(options),
+        help="Single-slice products (e.g. a forecast for one target month), shown "
+        "with the risk colour scale regardless of the browser date.",
+    )
+    if choice == "None":
+        st.caption("Pick a single-slice snapshot to plot it with the risk colour scale.")
+        return
+    path, variable, slice_date = options[choice]
+    try:
+        data = _select_slice(path, variable, chosen)
+    except ValueError as error:
+        st.warning(str(error))
+        return
+    st.plotly_chart(
+        _heatmap(
+            data,
+            f"{variable} — {path.parent.name} — {slice_date}",
+            "Risk",
+            stretch=False,
+            colorscale="RdYlGn_r",
+            limits=_risk_limits(data),
+        ),
+        width="stretch",
+        key="risk_snapshot_map",
+    )
+
+
+def _render_map_difference(
+    state: dict | None,
+    options: dict[str, tuple[Path, str, str]],
+    chosen: object,
+) -> None:
+    if not options and state is None:
+        return
+    st.markdown("**Compare maps**")
+    st.caption(
+        "Difference = left − right on the left map's grid. Choose the built weighted "
+        "risk map, a snapshot, or two snapshots (e.g. Kalman vs climatology)."
+    )
+    left_labels = (["Built risk map"] if state is not None else []) + sorted(options)
+    left_choice = _snapshot_selector("Left map", "risk_diff_left", left_labels)
+    right_choice = _snapshot_selector("Right map", "risk_diff_right", sorted(options))
+    if left_choice == "None" or right_choice == "None":
+        st.caption("Choose both maps to see their difference.")
+        return
+
+    def resolve(choice: str) -> xr.DataArray:
+        if choice == "Built risk map":
+            return state["result"]
+        path, variable, _ = options[choice]
+        return _select_slice(path, variable, chosen)
+
+    try:
+        left = resolve(left_choice)
+        right = align_to(left, resolve(right_choice))
+    except ValueError as error:
+        st.warning(str(error))
+        return
+    difference = left.astype(float) - right.astype(float)
+    values = np.asarray(difference.values, dtype=float)
+    finite = np.isfinite(values)
+    if not finite.any():
+        st.warning("The two maps share no finite pixels.")
+        return
+    limit = float(np.nanmax(np.abs(values[finite])))
+    if limit == 0.0:
+        limit = 1.0
+    columns = st.columns(4)
+    columns[0].metric("Shared pixels", f"{int(finite.sum()):,}")
+    columns[1].metric("Mean difference", f"{values[finite].mean():.2f}")
+    columns[2].metric("Mean |difference|", f"{np.abs(values[finite]).mean():.2f}")
+    columns[3].metric(
+        "|difference| > 0.1", f"{100 * (np.abs(values[finite]) > 0.1).mean():.1f}%"
+    )
+    st.plotly_chart(
+        _heatmap(
+            difference,
+            f"Difference: {left.name or left_choice} − {right.name or right_choice}",
+            "Difference",
+            stretch=False,
+            colorscale="RdBu_r",
+            limits=(-limit, limit),
+        ),
+        width="stretch",
+        key="risk_diff_map",
+    )
+
+
 def _render_risk_map(
     result: xr.DataArray,
     specs: list[dict],
@@ -2537,3 +2666,7 @@ with st.expander("Build a risk map", expanded=False):
             "Choose one or more layers and press **Build risk map**. The output grid is layer 1's "
             "grid; other layers are resampled onto it when the grids differ."
         )
+
+    snapshot_options = _single_slice_options(selected_datasets, selection)
+    _render_snapshot_map(snapshot_options, chosen)
+    _render_map_difference(state, snapshot_options, chosen)
