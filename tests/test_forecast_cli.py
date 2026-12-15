@@ -189,6 +189,8 @@ def test_backtest_run_and_tune_run_on_synthetic_series(tmp_path, monkeypatch):
 
     backtest = json.loads(backtest_out.read_text())
     assert backtest["summary"]["climatology"]["mae"] is not None
+    assert backtest["summary"]["anomaly_ar1"]["mae"] is not None
+    assert backtest["origins"][0]["anomaly_ar1"]["pixels"] > 0
     assert backtest["summary"]["direct_innovation_pooled"]["count"] > 0
     assert backtest["origins"][0]["direct_innovation"]["frac_abs_gt_2"] is not None
     tuning = json.loads(tune_out.read_text())

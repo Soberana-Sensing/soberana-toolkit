@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import rioxarray  # noqa: F401
+import xarray as xr
 import yaml
 
 from soberana_toolkit.forecast.backtest import (
@@ -21,7 +22,7 @@ from soberana_toolkit.forecast.backtest import (
 )
 from soberana_toolkit.forecast.climatology import same_month_climatology
 from soberana_toolkit.forecast.filter import kalman_forecast
-from soberana_toolkit.forecast.run import load_series
+from soberana_toolkit.forecast.run import anomaly_forecast, load_series
 from soberana_toolkit.forecast.score import fixed_bounds, weighted_index_score
 
 
@@ -56,6 +57,24 @@ def run(
     components = {name: int(s) for name, s in risk_config["components"].items()}
     weights = {name: float(w) for name, w in risk_config["weights"].items()}
     risk = weighted_index_score(sliced, components, bounds, weights)
+
+    anomaly_config = config.get("anomaly", {})
+    stratum_values = None
+    if anomaly_config.get("stratum_variable"):
+        stratum_key = anomaly_config["stratum_variable"]
+        static_specs = {spec["key"]: spec for spec in config.get("static_inputs", ())}
+        if stratum_key not in static_specs:
+            raise ValueError(f"anomaly stratum_variable {stratum_key!r} is not a static input")
+        spec = static_specs[stratum_key]
+        with xr.open_dataset(spec["path"], decode_coords="all") as dataset:
+            stratum_layer = dataset[spec["variable"]].load()
+        stratum_values = np.asarray(
+            stratum_layer.isel(
+                y=slice(None, None, pixel_stride), x=slice(None, None, pixel_stride)
+            ).values,
+            dtype=float,
+        )
+
     times = np.asarray(risk["t"].values).astype("datetime64[M]")
     length = risk.sizes["t"]
     first_target = max(length - validation_months, int(model["min_observations"]))
@@ -99,12 +118,22 @@ def run(
             dtype=float,
         )
 
+        anomaly_da, _ = anomaly_forecast(
+            history,
+            climatology_da,
+            {"t": [times[target_index].astype("datetime64[ns]")]},
+            stratum_values=stratum_values,
+            bins=int(anomaly_config.get("bins", 5)),
+        )
+        anomaly_prediction = np.asarray(anomaly_da.isel(t=0).values, dtype=float)
+
         valid = (
             np.isfinite(actual)
             & np.isfinite(direct_prediction)
             & np.isfinite(persistence)
             & np.isfinite(climatology)
             & np.isfinite(indirect_prediction)
+            & np.isfinite(anomaly_prediction)
             & np.isfinite(direct_variance)
             & (direct_variance > 0)
             & np.isfinite(climatology_variance)
@@ -125,6 +154,7 @@ def run(
                 "persistence": _metrics(persistence, actual, valid),
                 "climatology": _metrics(climatology, actual, valid),
                 "indirect_index_kalman": _metrics(indirect_prediction, actual, valid),
+                "anomaly_ar1": _metrics(anomaly_prediction, actual, valid),
                 "direct_interval_80_coverage": interval_coverage(error, standard_error, 1.281552),
                 "direct_interval_95_coverage": interval_coverage(error, standard_error, 1.959964),
                 "climatology_interval_80_coverage": interval_coverage(
@@ -144,6 +174,7 @@ def run(
             "persistence",
             "climatology",
             "indirect_index_kalman",
+            "anomaly_ar1",
         )
     }
     total_pixels = sum(item["pixels"] for item in results if item["pixels"])
@@ -180,6 +211,7 @@ def run(
             "direct_mae_skill_vs_persistence": skill("direct_kalman"),
             "indirect_mae_skill_vs_persistence": skill("indirect_index_kalman"),
             "climatology_mae_skill_vs_persistence": skill("climatology"),
+            "anomaly_mae_skill_vs_persistence": skill("anomaly_ar1"),
             "direct_innovation_pooled": innovation_stats(z_series),
             **coverage,
         },
