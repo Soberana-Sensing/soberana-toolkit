@@ -1,5 +1,7 @@
 """Climatology, seasonal features, and forecast comparison metrics."""
 
+import warnings
+
 import numpy as np
 import xarray as xr
 
@@ -187,3 +189,44 @@ def seasonal_risk_features(
             ),
         },
     )
+
+
+def climatology_anomalies(
+    risk: xr.DataArray, *, time_dim: str = "t", min_years: int = 1
+) -> xr.DataArray:
+    """Anomalies from expanding same-month prior-year medians.
+
+    For month t, the climatology is the median of the same calendar month in
+    earlier years only, so anomaly at t never uses future data. Months without
+    at least ``min_years`` finite prior years are NaN.
+    """
+    if time_dim not in risk.dims:
+        raise ValueError(f"risk series has no {time_dim!r} dimension")
+    if min_years < 1:
+        raise ValueError("min_years must be positive")
+    ordered = risk.transpose(time_dim, ...)
+    times = np.asarray(ordered[time_dim].values).astype("datetime64[M]")
+    months = times.astype(int) % 12 + 1
+    values = np.asarray(ordered.values, dtype=float)
+    anomalies = np.full(values.shape, np.nan)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=RuntimeWarning)
+        for month in range(1, 13):
+            indices = np.flatnonzero(months == month)
+            if indices.size < 2:
+                continue
+            month_values = values[indices]
+            for position in range(1, indices.size):
+                prior = month_values[:position]
+                counts = np.isfinite(prior).sum(axis=0)
+                climatology = np.nanmedian(prior, axis=0)
+                anomalies[indices[position]] = np.where(
+                    counts >= min_years, month_values[position] - climatology, np.nan
+                )
+    result = ordered.copy(data=anomalies)
+    result.attrs = dict(risk.attrs)
+    result.attrs["description"] = (
+        "Anomaly from expanding same-month prior-year median climatology. "
+        "First year and years with too few prior finite values are missing."
+    )
+    return result.transpose(*risk.dims)
