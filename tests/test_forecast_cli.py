@@ -44,6 +44,12 @@ def _project(tmp_path: Path) -> Path:
         "precipitation",
         np.broadcast_to(rain[:, None, None], (TIMES.size, 2, 2)),
     )
+    xr.DataArray(
+        np.array([[0.0, 5.0], [10.0, 20.0]], dtype="float32"),
+        dims=("y", "x"),
+        coords={"y": [0.0, 30.0], "x": [0.0, 30.0]},
+        name="HAND",
+    ).rio.write_crs("EPSG:32628").to_dataset().to_netcdf(tmp_path / "data/hand.nc")
     config = {
         "name": "synthetic_risk",
         "description": "Synthetic CLI test config.",
@@ -68,6 +74,15 @@ def _project(tmp_path: Path) -> Path:
             "trend": True,
         },
         "selected_forecast": "climatology",
+        "anomaly": {"stratum_variable": "HAND", "bins": 2},
+        "static_inputs": [
+            {
+                "key": "HAND",
+                "path": "data/hand.nc",
+                "variable": "HAND",
+                "source_date": "synthetic",
+            }
+        ],
         "precipitation": {"path": "data/precip.nc", "variable": "precipitation"},
         "steps": {
             "wet_month_count": 6,
@@ -110,7 +125,24 @@ def test_forecast_run_builds_forecast_product(tmp_path, monkeypatch):
             "risk_forecast_kalman",
             "risk_forecast_climatology",
             "risk_climatology_variance",
+            "risk_forecast_anomaly_ar1",
         } <= set(dataset.data_vars)
+
+
+def test_forecast_run_anomaly_method_selectable(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    config = _project(tmp_path)
+    data = yaml.safe_load(config.read_text())
+    data["selected_forecast"] = "anomaly_ar1"
+    config.write_text(yaml.safe_dump(data))
+
+    output = build_forecast(config)
+
+    with xr.open_dataset(output, decode_coords="all") as dataset:
+        np.testing.assert_allclose(
+            dataset["risk_forecast"].values,
+            dataset["risk_forecast_anomaly_ar1"].values,
+        )
 
 
 def test_forecast_run_requires_risk_components(tmp_path, monkeypatch):
