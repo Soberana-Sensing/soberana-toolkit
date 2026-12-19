@@ -88,6 +88,34 @@ sampling limitations are in [Phenology](phenology.md).
 K-means clusters one chosen date and is not saved. Its robust scaling, clipping, fitting sample,
 inertia, and separation scores are defined in [Clustering](clustering.md).
 
+## Variogram
+
+The variogram section estimates spatial correlation in the first plot's continuous variable at
+the selected date. It samples reproducible random pixel pairs up to a chosen max lag (map
+units, capped at half the raster diagonal), bins half the squared difference by distance, and
+fits one theoretical model by least squares weighted by the square root of each bin's pair
+count: spherical, exponential, Gaussian, or Matérn. The Matérn smoothness ν (0.3–3.0) controls
+short-lag roughness and is set by slider, not fitted. The nugget can be pinned at zero.
+
+Control defaults follow standard practice (Webster & Oliver's *Geostatistics for Environmental
+Scientists*; Journel & Huijbregts; Isaaks & Srivastava): max lag at most half the extent,
+because large-lag estimates get unstable, but at least roughly twice the correlation range so
+the sill plateau is visible — widen it while the curve still rises, narrow it once the curve
+flattens early. Ten to fifteen lag bins is the usual count. Bins with fewer than 30 pairs are
+dropped; aim for 100 or more pairs per bin in every direction shown, so the sampled-pair count
+should be at least bins × directions × 100. Distances are sampled uniformly, so equal-width
+bins start with roughly equal pair counts before edge effects.
+
+An omnidirectional variogram averages all orientations. Directional mode instead computes
+separate variograms along the E–W, NE–SW, N–S, and NW–SE pixel axes, each pair restricted to
+an azimuth wedge (default ±22.5°, half the 45° spacing between axes), each with its own fit of
+the same model. Systematically different fitted ranges indicate geometric anisotropy. The plot
+shows empirical points (hover reads the pair count) under the fitted curves, with fitted
+nugget, partial and total sill, range, and RMSE per direction. It is a descriptive summary of
+the displayed slice, computed in the browser and not saved; a strong large-scale trend
+inflates the semivariance at long lags, so read rising curves with that in mind. Categorical
+first-plot variables are skipped.
+
 ## Run from the consuming project
 
 Install the `serve` extra and launch the app from the project root so `data/derived/`,

@@ -76,7 +76,7 @@ python -m pip install -e "/path/to/soberana-toolkit[classification]" # + classif
 ```
 
 Python 3.10 or later. Core dependencies are openEO, xarray, rioxarray, netCDF4, pyproj, NumPy,
-and PyYAML. The `gee` extra adds Earth Engine; `serve` adds Streamlit, Plotly and scikit-learn;
+and PyYAML. The `gee` extra adds Earth Engine; `serve` adds Streamlit, Plotly, scikit-learn and SciPy;
 `classification` adds scikit-learn; `hydrology` adds PyFlwDir; `phenology` adds SciPy, statsmodels
 and pandas; `geosenegal` adds GeoPandas and Pyogrio.
 
@@ -367,6 +367,14 @@ the date slider does not select it.
   importance. The class-comparison selector switches between fraction-weighted or categorical
   class groups and hard K-means assignments; K-means histograms use unweighted pixels and cover
   the selected date only, since the model is fit to one date.
+- **Variogram.** Empirical semivariogram of the first plot's variable at the selected date:
+  reproducible random pixel pairs binned by lag distance (map units), with a least-squares
+  fitted spherical, exponential, Gaussian, or Matérn model. Controls cover model type,
+  Matérn smoothness ν (0.3–3.0), max lag (capped at half the raster diagonal), lag-bin count,
+  sampled-pair count, whether the nugget is fitted, and an omnidirectional or four-axis
+  directional mode (E–W, NE–SW, N–S, NW–SE at ±22.5° azimuth tolerance by default) so
+  anisotropy shows as differing per-direction ranges. Fitted nugget, partial/total sill,
+  range, and RMSE are shown with the curve; nothing is written to disk.
 - **Performance.** Discovery reads only NetCDF metadata. The map and histogram read one month's
   slice. The time series streams one month at a time and is cached, so moving the slider only
   recomputes the histogram.
