@@ -130,25 +130,6 @@ output path; see [`docs/phenology.md`](docs/phenology.md) and
 `examples/config/phenology/huachuan_2019.yaml`. The metrics assume one seasonal cycle per pixel,
 so split multi-year products by year first.
 
-## Risk maps from weighted layers
-
-The browser can combine one or more raster layers into one heuristic risk index. Each temporal
-layer composes a statistic (mean, median, min, max, percentile or trapezoidal area-under-the-curve)
-with a window (entire series, date window, browser date, rolling months or calendar year), then
-summarizes rolling and annual windows by max, mean, median or latest. Static rasters such as HAND
-skip temporal aggregation. Layers can be inverted, scaled to [0, 1], then averaged with weights.
-The recipe and formula are shown with the map, along with a Pearson correlation matrix and scatter
-plots for detecting collinear layers, and the recipe can be downloaded as YAML. Scatter points can
-optionally be coloured by a selected class map such as `geosenegal_occsol`; binary masks such as
-channel/not-channel are excluded as class sources. The risk map itself is never restricted by that
-class. Single-slice products (for example a one-month snapshot) can be plotted with the risk
-colour scale, and any two maps — built weighted maps and snapshots in any combination — can be
-differenced to show left minus right with shared-pixel difference statistics.
-
-This is an exploratory overlay, not a calibrated salinity model. See
-[`docs/risk-map.md`](docs/risk-map.md) for the pipeline, the multi-year CRSI reducer, and the
-limits.
-
 ## Project layout
 
 Each consuming project keeps its own layout as:
@@ -272,12 +253,11 @@ features, model validation, prediction rasters, and their provenance. See
 | Phenology | [Phenology](docs/phenology.md) |
 | Browser statistics and lag analysis | [Browser analysis](docs/browser-analysis.md) |
 | Raster K-means | [Clustering](docs/clustering.md) |
-| Exploratory weighted risk map | [Risk maps](docs/risk-map.md) |
 
 Components with a command-line interface include configured openEO/GEE pipelines, HAND,
 phenology, PRICOS, wetness, and verification. GeoSenegal rasterisation and land-cover prediction
-are project-orchestrated uses of library functions; K-means and risk maps currently run in the
-browser and do not write analytical rasters. The [project guide](docs/using-in-projects.md)
+are project-orchestrated uses of library functions; K-means currently runs in the
+browser and does not write analytical rasters. The [project guide](docs/using-in-projects.md)
 distinguishes these entry points and shows the commands.
 
 ## Running the Sentinel-2 pipeline

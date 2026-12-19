@@ -24,9 +24,7 @@ algorithms and processing mechanics.
 | Classification helpers | Canonical labels for example reference years 2015 and 2020; feature series 2016-01 through 2025-12 | Causal rolling statistics, spatial folds, gradient-boosted trees, confusion-derived scores | [Classification](classification.md) |
 | Raster clustering | In-memory clusters for the date selected in the consumer's browser | Robust scaling and K-means on sampled pixels; predict every complete pixel | [Clustering](clustering.md) |
 | Browser statistics | Summaries for the date range present in selected project products; example timeline 2016-01-01 to 2025-12-31 | Fractional membership weights, robust scaling, Pearson/Spearman statistics, calendar-month median anomalies | [Browser analysis](browser-analysis.md) |
-| Browser risk map | In-memory index; example CRSI source window 2016-01-01 to 2025-12-01; HAND source has no acquisition date published | Temporal reducer, optional inversion and min–max scaling, normalized weighted mean | [Risk maps](risk-map.md) |
-
-The browser's risk maps and K-means results are exploratory views: they are not saved as analytical
+The browser's K-means results are exploratory views: they are not saved as analytical
 products. Classification prediction is a project workflow built from reusable helpers; the toolkit
 does not provide a one-command, project-independent model trainer or monthly raster writer.
 
@@ -243,5 +241,4 @@ polygons are NaN. See [GeoSenegal](geosenegal.md).
 
 Phenology derives season metrics with the TIMESAT 3.3 methods in the vendored PhenoloPy adapter;
 because method choice changes SOS/EOS, consult [Phenology](phenology.md) for the metric definitions
-and limits. The browser risk map is an explicitly user-weighted heuristic, not a fitted model;
-its reducers and weighted-sum formula are in [Risk maps](risk-map.md).
+and limits.

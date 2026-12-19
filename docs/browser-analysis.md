@@ -83,15 +83,10 @@ calendar year, and runs annual phenometrics when a year has at least six finite 
 SOS, POS, EOS, length and peak. It does not use chart anomaly/scaling toggles. Definitions and
 sampling limitations are in [Phenology](phenology.md).
 
-## K-means and risk maps
+## K-means
 
 K-means clusters one chosen date and is not saved. Its robust scaling, clipping, fitting sample,
 inertia, and separation scores are defined in [Clustering](clustering.md).
-
-The risk-map builder combines one or more layers using a per-layer statistic, window and
-cross-window summary, optional inversion and min–max scaling, and normalized weights. It displays
-a heuristic raster, a correlation matrix and scatter plots, and a YAML recipe, but does not save
-the raster. Aggregation and its time math are in [Risk maps](risk-map.md).
 
 ## Run from the consuming project
 
