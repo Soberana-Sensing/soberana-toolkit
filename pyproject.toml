@@ -41,6 +41,7 @@ classification = [
 serve = [
     "plotly>=5.20",
     "scikit-learn>=1.4",
+    "scipy>=1.11",
     "streamlit>=1.49",
 ]
 geosenegal = [

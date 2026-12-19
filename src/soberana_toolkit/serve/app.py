@@ -34,6 +34,17 @@ from soberana_toolkit.serve.statistics import (
     categorical_class_fractions,
     fractional_class_statistics,
 )
+from soberana_toolkit.serve.variogram import (
+    DIRECTIONS,
+    VariogramFit,
+    empirical_variogram,
+    fit_variogram,
+    model_gamma,
+    sample_pairs,
+)
+from soberana_toolkit.serve.variogram import (
+    MODELS as VARIOGRAM_MODELS,
+)
 from soberana_toolkit.timeline import expected_period_starts
 
 S2_NAME = "s2_l2a_monthly"
@@ -412,6 +423,82 @@ def _heatmap(
         margin={"l": 20, "r": 20, "t": 50, "b": 20},
     )
     figure.update_yaxes(scaleanchor="x", scaleratio=1)
+    return figure
+
+
+_VARIOGRAM_LABELS = {
+    "spherical": "Spherical",
+    "exponential": "Exponential",
+    "gaussian": "Gaussian",
+    "matern": "Matérn",
+}
+
+
+@st.cache_data(show_spinner="Sampling variogram pairs...")
+def _cached_empirical_variogram(
+    path: str,
+    variable: str,
+    signature: tuple[int, int],
+    chosen: str,
+    max_distance: float,
+    n_pairs: int,
+    n_bins: int,
+    azimuth_deg: float = -1.0,
+    tolerance_deg: float = 22.5,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    data = _select_slice(Path(path), variable, chosen)
+    distances, squared = sample_pairs(
+        data,
+        max_distance=max_distance,
+        n_pairs=n_pairs,
+        direction_deg=None if azimuth_deg < 0 else azimuth_deg,
+        tolerance_deg=tolerance_deg,
+    )
+    return empirical_variogram(
+        distances, squared, max_distance=max_distance, n_bins=n_bins
+    )
+
+
+def _variogram_figure(
+    results: list[dict],
+    title: str,
+) -> go.Figure:
+    palette = plotly.colors.qualitative.Plotly
+    figure = go.Figure()
+    for index, result in enumerate(results):
+        fit: VariogramFit = result["fit"]
+        color = palette[index % len(palette)]
+        prefix = f"{result['direction']} " if result["direction"] else ""
+        curve_h = np.linspace(0.0, float(result["lags"].max()) * 1.05, 200)
+        curve = model_gamma(curve_h, fit.model, fit.nugget, fit.sill, fit.range, fit.nu)
+        figure.add_trace(
+            go.Scatter(
+                x=curve_h,
+                y=curve,
+                mode="lines",
+                name=f"{prefix}fitted {_VARIOGRAM_LABELS[fit.model]}",
+                line={"color": color, "width": 2},
+            )
+        )
+        figure.add_trace(
+            go.Scatter(
+                x=result["lags"],
+                y=result["gamma"],
+                mode="markers",
+                name=f"{prefix}empirical",
+                marker={"size": 9, "color": color},
+                hovertemplate="Lag %{x:.0f}<br>Semivariance %{y:.4g}"
+                "<br>%{customdata} pairs<extra></extra>",
+                customdata=result["counts"],
+            )
+        )
+    figure.update_layout(
+        title=title,
+        xaxis_title="Lag distance (map units)",
+        yaxis_title="Semivariance",
+        margin={"l": 20, "r": 20, "t": 50, "b": 20},
+        legend={"orientation": "h", "y": -0.18},
+    )
     return figure
 
 
@@ -1053,6 +1140,7 @@ if not selected_datasets:
     st.info("No variables selected. Tick at least one variable in the sidebar.")
     st.stop()
 
+variogram_source = None
 for index in range(n_plots):
     plot_column, histogram_column = st.columns([3, 1])
     data = None
@@ -1087,6 +1175,12 @@ for index in range(n_plots):
         masked = 0
         if bounds is not None:
             data, masked = _mask_outside_range(data, bounds)
+        if index == 0 and np.isfinite(data.values).any():
+            variogram_source = (
+                variable_files[variable],
+                variable,
+                f"{variable} — {product.name} — {display_date}",
+            )
         if not np.isfinite(data.values).any():
             st.warning(f"No {variable} values for {chosen}.")
             if variable == "prico":
@@ -1785,3 +1879,218 @@ else:
                     "Switching Raw/Anomaly or SCL class recomputes the ranking. "
                     "Only temporal variables are scanned - static products are excluded."
                 )
+
+st.divider()
+st.subheader("Variogram · spatial correlation")
+if variogram_source is None:
+    st.info("Pick a variable with finite values in the first plot to compute its variogram.")
+else:
+    variogram_path, variogram_variable, variogram_label = variogram_source
+    _probe_data = _select_slice(variogram_path, variogram_variable, chosen)
+    if _category_legend(_probe_data) is not None:
+        st.info("The variogram needs a continuous variable; the first plot shows a categorical map.")
+    else:
+        _x = np.asarray(_probe_data.x.values, dtype=float)
+        _y = np.asarray(_probe_data.y.values, dtype=float)
+        _spacing = float(np.median(np.abs(np.diff(_x)))) if _x.size > 1 else 1.0
+        _diagonal = float(np.hypot(_x[-1] - _x[0], _y[-1] - _y[0])) if _x.size > 1 else 1.0
+        _max_lag_limit = max(_diagonal / 2.0, _spacing)
+        _lag_step = _spacing / 5.0
+        _lag_default = min(
+            _spacing + round((_diagonal / 4.0 - _spacing) / _lag_step) * _lag_step,
+            _max_lag_limit,
+        )
+        _lag_default = max(_lag_default, _spacing)
+        st.caption(
+            f"Empirical semivariogram of **{variogram_label}** (first plot, selected date), "
+            "with a least-squares fitted model. Distances are in map units "
+            "(metres on projected grids). Sampled pairs are reproducible for fixed controls."
+        )
+        with st.container(border=True):
+            _col_model, _col_nu, _col_nugget = st.columns(3)
+            _model = _col_model.selectbox(
+                "Model",
+                list(VARIOGRAM_MODELS),
+                format_func=lambda key: _VARIOGRAM_LABELS[key],
+                key="variogram_model",
+                help="Theoretical semivariogram shape. Matérn adds a smoothness parameter ν: "
+                "low ν is rough at short lags, high ν is smooth.",
+            )
+            _nu = _col_nu.slider(
+                "Matérn ν (smoothness)",
+                min_value=0.3,
+                max_value=3.0,
+                value=1.5,
+                step=0.1,
+                disabled=_model != "matern",
+                key="variogram_nu",
+            )
+            _fit_nugget = _col_nugget.checkbox(
+                "Fit nugget",
+                value=True,
+                key="variogram_fit_nugget",
+                help="Untick to pin the nugget (short-lag discontinuity) at zero.",
+            )
+            _col_mode, _col_tol = st.columns(2)
+            _direction_mode = _col_mode.selectbox(
+                "Direction mode",
+                ["omnidirectional", "directional"],
+                format_func=lambda key: (
+                    "Omnidirectional" if key == "omnidirectional" else "Directional (4 axes)"
+                ),
+                key="variogram_direction_mode",
+                help="Directional computes separate variograms along the E–W, NE–SW, N–S and "
+                "NW–SE pixel axes, each with its own fit, so anisotropy shows as differing ranges.",
+            )
+            _tolerance = _col_tol.slider(
+                "Azimuth tolerance (±°)",
+                min_value=5.0,
+                max_value=45.0,
+                value=22.5,
+                step=2.5,
+                disabled=_direction_mode != "directional",
+                key="variogram_tolerance",
+                help="Half-width of the orientation wedge per direction. ±22.5° is the "
+                "standard choice for four axes 45° apart.",
+            )
+            _col_lag, _col_bins, _col_pairs = st.columns(3)
+            _max_lag = _col_lag.slider(
+                "Max lag (map units)",
+                min_value=_spacing,
+                max_value=_max_lag_limit,
+                value=_lag_default,
+                step=_lag_step,
+                format="%.4g",
+                key="variogram_max_lag",
+                help="Largest pair separation included, capped at half the raster diagonal "
+                "(standard upper limit; estimates beyond half the extent are unstable). It "
+                "should still reach ~2× the correlation range so the sill plateau is visible: "
+                "if the curve is still rising at max lag, widen it; if it plateaus early, "
+                "narrow it for finer short-lag detail.",
+            )
+            _n_bins = _col_bins.slider(
+                "Lag bins",
+                min_value=5,
+                max_value=40,
+                value=15,
+                step=1,
+                key="variogram_bins",
+                help="10–15 bins is the usual choice. Equal-width bins here; keep at least "
+                "30 pairs per bin, 100+ preferred, or the bin means jump around.",
+            )
+            _n_pairs = _col_pairs.slider(
+                "Sampled pairs",
+                min_value=2000,
+                max_value=200000,
+                value=20000,
+                step=1000,
+                key="variogram_pairs",
+                help="Random pixel pairs sampled per direction up to the max lag. Aim for "
+                "100+ pairs in every bin of every direction shown (bins × directions × 100 "
+                "is a good floor); more pairs steady the bins.",
+            )
+            _compute = st.button(
+                "Compute variogram", type="primary", key="variogram_compute"
+            )
+        if _compute:
+            _stat = variogram_path.stat()
+            _specs = (
+                [(None, -1.0)]
+                if _direction_mode == "omnidirectional"
+                else list(DIRECTIONS.items())
+            )
+            try:
+                _results = []
+                for _direction_label, _azimuth in _specs:
+                    _lags, _gamma, _counts = _cached_empirical_variogram(
+                        str(variogram_path),
+                        variogram_variable,
+                        (_stat.st_mtime_ns, _stat.st_size),
+                        str(chosen),
+                        float(_max_lag),
+                        int(_n_pairs),
+                        int(_n_bins),
+                        float(_azimuth),
+                        float(_tolerance),
+                    )
+                    _results.append(
+                        {
+                            "direction": _direction_label,
+                            "lags": _lags,
+                            "gamma": _gamma,
+                            "counts": _counts,
+                            "fit": fit_variogram(
+                                _lags,
+                                _gamma,
+                                _counts,
+                                model=_model,
+                                nu=float(_nu),
+                                fit_nugget=_fit_nugget,
+                            ),
+                        }
+                    )
+            except (ValueError, RuntimeError) as _error:
+                st.warning(str(_error))
+            else:
+                st.session_state["variogram_state"] = {
+                    "results": _results,
+                    "label": variogram_label,
+                    "model": _model,
+                }
+        _state = st.session_state.get("variogram_state")
+        if _state is not None:
+            if _state["label"] != variogram_label:
+                st.info(
+                    f"Showing the variogram computed for {_state['label']}. "
+                    "Press **Compute variogram** for the current selection."
+                )
+            if len(_state["results"]) == 1:
+                _fit = _state["results"][0]["fit"]
+                _metrics = st.columns(5)
+                _metrics[0].metric("Nugget", f"{_fit.nugget:.4g}")
+                _metrics[1].metric("Partial sill", f"{_fit.sill:.4g}")
+                _metrics[2].metric("Total sill", f"{_fit.total_sill:.4g}")
+                _metrics[3].metric("Range", f"{_fit.range:.4g}")
+                _metrics[4].metric("Fit RMSE", f"{_fit.rmse:.4g}")
+            else:
+                st.dataframe(
+                    pd.DataFrame(
+                        [
+                            {
+                                "Direction": result["direction"],
+                                "Nugget": result["fit"].nugget,
+                                "Partial sill": result["fit"].sill,
+                                "Total sill": result["fit"].total_sill,
+                                "Range": result["fit"].range,
+                                "Fit RMSE": result["fit"].rmse,
+                            }
+                            for result in _state["results"]
+                        ]
+                    ).round(4),
+                    hide_index=True,
+                    width="stretch",
+                )
+            st.plotly_chart(
+                _variogram_figure(
+                    _state["results"],
+                    f"Variogram · {_state['label']}",
+                ),
+                width="stretch",
+                key="variogram_plot",
+            )
+            _first_fit = _state["results"][0]["fit"]
+            st.caption(
+                "Points are binned means of half the squared difference between sampled pixel "
+                "pairs; hover shows the pair count per bin. Curves are fitted "
+                f"{_VARIOGRAM_LABELS[_state['model']]} models"
+                + (f" with ν = {_first_fit.nu:g}" if _state["model"] == "matern" else "")
+                + ". The range is where the fitted semivariance reaches the total sill "
+                "(spherical) or its practical range (other models); short-lag behaviour is "
+                "set by the nugget and, for Matérn, by ν. "
+                + (
+                    "Per-direction ranges differing systematically indicate geometric "
+                    "anisotropy; directions are pixel axes (rows run N–S on north-up grids)."
+                    if len(_state["results"]) > 1
+                    else "Switch to Directional mode to check for anisotropy between axes."
+                )
+            )

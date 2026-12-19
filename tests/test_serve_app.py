@@ -153,6 +153,7 @@ def test_app_one_plot_switches_to_temporal_product(project):
         "NDVI by SCL class · s2_l2a_monthly",
         "Pixel pairs · 2024-01-01",
         "Time series analysis · AOI",
+        "Variogram · spatial correlation",
         "Variables",
     ]
     assert not app.warning
@@ -167,6 +168,36 @@ def test_app_each_plot_has_a_side_histogram(project):
     assert not app.exception
     assert len(panel_plots(app)) == 2
     assert len([p for p in app.get("plotly_chart") if (p.key or "").startswith("histogram_")]) == 2
+
+
+def test_app_computes_a_variogram_for_the_first_plot(project):
+    smooth = project / "data" / "derived" / "smooth_synth"
+    smooth.mkdir()
+    xx, yy = np.meshgrid(500_000 + np.arange(40) * 30.0, 1_000_000 - np.arange(40) * 30.0)
+    field = np.sin(xx / 500.0) + np.cos(yy / 400.0)
+    xr.DataArray(
+        field, dims=("y", "x"), coords={"y": yy[:, 0], "x": xx[0, :]}, name="field"
+    ).to_dataset().rio.write_crs("EPSG:32628").to_netcdf(smooth / "field.nc")
+
+    app = run_app()
+    app.selectbox(key="product_0").select(Path("data/derived/smooth_synth")).run()
+    app.selectbox(key="variable_0").select("field").run()
+    app.selectbox(key="variogram_model").select("matern").run()
+    assert not app.slider(key="variogram_nu").disabled
+    app.button(key="variogram_compute").click().run()
+
+    assert not app.exception, [e.value for e in app.exception]
+    assert "variogram_plot" in {chart.key for chart in app.get("plotly_chart")}
+    labels = {metric.label for metric in app.metric}
+    assert {"Nugget", "Partial sill", "Range", "Fit RMSE"} <= labels
+
+    app.selectbox(key="variogram_direction_mode").select("directional").run()
+    app.slider(key="variogram_pairs").set_value(4000).run()
+    app.button(key="variogram_compute").click().run()
+    assert not app.exception, [e.value for e in app.exception]
+    assert "variogram_plot" in {chart.key for chart in app.get("plotly_chart")}
+    tables = [frame.value for frame in app.dataframe if "Direction" in frame.value.columns]
+    assert tables and set(tables[0]["Direction"]) == {"E–W", "NE–SW", "N–S", "NW–SE"}
 
 
 def test_app_masks_values_outside_possible_range(project):
