@@ -86,19 +86,6 @@ def write_single_slice_product(project):
     )
 
 
-def write_snapshot_pair(project):
-    """Two constant one-slice snapshots dated 2026-01-01, values 0.2 and 0.7."""
-    snapshots = project / "data" / "derived" / "snapshot_pair"
-    snapshots.mkdir(parents=True)
-    for name, value in (("snap_a", 0.2), ("snap_b", 0.7)):
-        write_monthly(
-            snapshots / f"{name}.nc",
-            name,
-            np.full((1, Y.size, X.size), value),
-            times=np.array(["2026-01-01"], dtype="datetime64[ns]"),
-        )
-
-
 def test_app_explains_missing_derived_directory(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("SOBERANA_TOOLKIT_DERIVED", raising=False)
@@ -129,85 +116,6 @@ def test_app_shows_single_slice_product(project):
     assert not any("no slice" in warning.value for warning in app.warning)
     chart = next(c for c in app.get("plotly_chart") if c.key == "plot_0")
     assert "2026-01-01" in chart.proto.spec
-
-
-def test_app_risk_map_uses_single_slice_product_as_static_layer(project):
-    write_single_slice_product(project)
-
-    app = run_app()
-    app.selectbox(key="risk_0_product").select(
-        Path("data/derived/single_slice_snapshot")
-    ).run()
-    app.selectbox(key="risk_0_variable").select("snapshot_value").run()
-    assert any(
-        "Single-slice raster for 2026-01-01" in caption.value
-        for caption in app.caption
-    )
-    app.button(key="risk_add_layer").click().run()
-    app.selectbox(key="risk_1_product").select(Path("data/derived/dem")).run()
-    app.selectbox(key="risk_1_variable").select("elevation").run()
-    app.button(key="risk_build").click().run()
-
-    assert not app.exception, [e.value for e in app.exception]
-    assert "risk_map" in {chart.key for chart in app.get("plotly_chart")}
-    code = "\n".join(block.value for block in app.get("code"))
-    assert "snapshot_value(2026-01-01)" in code
-    assert "slice_date" in code and "2026-01-01" in code
-
-
-def test_app_plots_snapshot_with_risk_colour_scale(project):
-    write_snapshot_pair(project)
-
-    app = run_app()
-    app.selectbox(key="risk_snapshot").select(
-        "snapshot_pair · snap_a (2026-01-01)"
-    ).run()
-
-    assert not app.exception, [e.value for e in app.exception]
-    chart = next(c for c in app.get("plotly_chart") if c.key == "risk_snapshot_map")
-    # Plotly expands the named RdYlGn_r scale to RGB stops in the spec.
-    assert "rgb(0,104,55)" in chart.proto.spec
-    assert "2026-01-01" in chart.proto.spec
-
-
-def test_app_diffs_two_snapshot_maps(project):
-    write_snapshot_pair(project)
-
-    app = run_app()
-    app.selectbox(key="risk_diff_left").select(
-        "snapshot_pair · snap_a (2026-01-01)"
-    ).run()
-    app.selectbox(key="risk_diff_right").select(
-        "snapshot_pair · snap_b (2026-01-01)"
-    ).run()
-
-    assert not app.exception, [e.value for e in app.exception]
-    chart = next(c for c in app.get("plotly_chart") if c.key == "risk_diff_map")
-    assert "Difference" in chart.proto.spec
-    # Plotly expands the named RdBu_r scale to RGB stops in the spec.
-    assert "rgb(5,48,97)" in chart.proto.spec
-    metrics = {metric.label: metric.value for metric in app.metric}
-    assert metrics["Mean difference"] == "-0.50"
-    assert metrics["Mean |difference|"] == "0.50"
-
-
-def test_app_diffs_built_risk_map_against_snapshot(project):
-    write_snapshot_pair(project)
-
-    app = run_app()
-    app.selectbox(key="risk_0_product").select(Path("data/derived/s2_l2a_monthly")).run()
-    app.selectbox(key="risk_0_variable").select("NDVI").run()
-    app.button(key="risk_add_layer").click().run()
-    app.selectbox(key="risk_1_product").select(Path("data/derived/dem")).run()
-    app.selectbox(key="risk_1_variable").select("elevation").run()
-    app.button(key="risk_build").click().run()
-    app.selectbox(key="risk_diff_left").select("Built risk map").run()
-    app.selectbox(key="risk_diff_right").select(
-        "snapshot_pair · snap_b (2026-01-01)"
-    ).run()
-
-    assert not app.exception, [e.value for e in app.exception]
-    assert "risk_diff_map" in {chart.key for chart in app.get("plotly_chart")}
 
 
 def test_app_reports_empty_derived_directory(tmp_path, monkeypatch):
@@ -245,7 +153,6 @@ def test_app_one_plot_switches_to_temporal_product(project):
         "NDVI by SCL class · s2_l2a_monthly",
         "Pixel pairs · 2024-01-01",
         "Time series analysis · AOI",
-        "Risk map · weighted layers",
         "Variables",
     ]
     assert not app.warning
@@ -764,185 +671,6 @@ def test_app_computes_phenology_for_a_full_year(project):
     assert {"SOS", "POS", "EOS"} <= names
 
 
-def test_app_builds_a_weighted_risk_map(project):
-    app = run_app()
-    app.selectbox(key="risk_0_product").select(Path("data/derived/s2_l2a_monthly")).run()
-    app.selectbox(key="risk_0_variable").select("NDVI").run()
-    app.button(key="risk_add_layer").click().run()
-    app.selectbox(key="risk_1_product").select(Path("data/derived/dem")).run()
-    app.selectbox(key="risk_1_variable").select("elevation").run()
-    app.button(key="risk_build").click().run()
-    assert not app.exception, [e.value for e in app.exception]
-    assert not any(select.key in {"risk_start", "risk_end"} for select in app.selectbox)
-
-    labels = [metric.label for metric in app.metric]
-    assert "Valid pixels" in labels
-    assert "Coverage" in labels
-
-    keys = {chart.key for chart in app.get("plotly_chart")}
-    assert {"risk_map", "risk_histogram", "risk_scatter"} <= keys
-
-    code = "\n".join(block.value for block in app.get("code"))
-    assert "weighted_sum" in code
-    assert "mean(NDVI; full series)" in code
-    assert "elevation" in code
-    assert any("Layer correlation" in block.value for block in app.markdown)
-
-
-def test_app_risk_map_flags_a_constant_layer(project):
-    app = run_app()
-    app.selectbox(key="risk_0_product").select(Path("data/derived/s2_l2a_monthly")).run()
-    app.selectbox(key="risk_0_variable").select("NDVI").run()
-    app.button(key="risk_add_layer").click().run()
-    app.selectbox(key="risk_1_product").select(Path("data/derived/s2_l2a_monthly")).run()
-    app.selectbox(key="risk_1_variable").select("n_images").run()
-    app.button(key="risk_build").click().run()
-    assert not app.exception, [e.value for e in app.exception]
-    assert any(
-        "undefined for constant layer" in info.value for info in app.info
-    )
-    assert "risk_scatter" in {chart.key for chart in app.get("plotly_chart")}
-
-
-def test_app_adds_risk_layers_with_a_button(project):
-    app = run_app()
-    app.selectbox(key="risk_0_product").select(Path("data/derived/s2_l2a_monthly")).run()
-    app.selectbox(key="risk_0_variable").select("NDVI").run()
-    assert "risk_1_product" not in {select.key for select in app.selectbox}
-
-    app.button(key="risk_add_layer").click().run()
-    assert "risk_1_product" in {select.key for select in app.selectbox}
-    app.selectbox(key="risk_1_product").select(Path("data/derived/dem")).run()
-    app.selectbox(key="risk_1_variable").select("elevation").run()
-    assert "risk_2_product" not in {select.key for select in app.selectbox}
-
-    app.button(key="risk_add_layer").click().run()
-    assert "risk_2_product" in {select.key for select in app.selectbox}
-
-    app.selectbox(key="risk_2_product").select(Path("data/derived/s2_l2a_monthly")).run()
-    app.selectbox(key="risk_2_variable").select("n_valid").run()
-    app.button(key="risk_build").click().run()
-    assert not app.exception, [e.value for e in app.exception]
-
-    code = "\n".join(block.value for block in app.get("code"))
-    assert "n_valid" in code
-    assert code.count(" * ") == 3
-
-
-def test_app_builds_a_risk_map_at_the_selected_browser_date(project):
-    app = run_app()
-    app.selectbox(key="risk_0_product").select(Path("data/derived/s2_l2a_monthly")).run()
-    app.selectbox(key="risk_0_variable").select("NDVI").run()
-    app.selectbox(key="risk_0_window").select("Browser date").run()
-    app.button(key="risk_add_layer").click().run()
-    app.selectbox(key="risk_1_product").select(Path("data/derived/dem")).run()
-    app.selectbox(key="risk_1_variable").select("elevation").run()
-    app.button(key="risk_build").click().run()
-
-    assert not app.exception, [e.value for e in app.exception]
-    code = "\n".join(block.value for block in app.get("code"))
-    assert "NDVI(2024-01-01)" in code
-    assert "elevation" in code
-
-
-def test_app_risk_map_composes_a_date_window_integral(project):
-    app = run_app()
-    app.selectbox(key="risk_0_product").select(Path("data/derived/s2_l2a_monthly")).run()
-    app.selectbox(key="risk_0_variable").select("NDVI").run()
-    app.selectbox(key="risk_0_window").select("Date window").run()
-    assert {select.key for select in app.selectbox} >= {"risk_0_start", "risk_0_end"}
-    app.selectbox(key="risk_0_start").select(date(2024, 2, 1)).run()
-    app.selectbox(key="risk_0_end").select(date(2024, 3, 1)).run()
-    statistic = app.selectbox(key="risk_0_statistic")
-    assert "Integral (AUC, value-days)" in statistic.options
-    assert "25th percentile" in statistic.options
-    statistic.select("Integral (AUC, value-days)").run()
-    app.button(key="risk_build").click().run()
-    assert not app.exception, [e.value for e in app.exception]
-    code = "\n".join(block.value for block in app.get("code"))
-    assert "AUC(NDVI; 2024-02-01 to 2024-03-01)" in code
-
-
-def test_app_risk_map_composes_a_rolling_integral(project):
-    app = run_app()
-    app.selectbox(key="risk_0_product").select(Path("data/derived/s2_l2a_monthly")).run()
-    app.selectbox(key="risk_0_variable").select("NDVI").run()
-    app.selectbox(key="risk_0_window").select("Rolling window (months)").run()
-    assert "risk_0_months" in {input.key for input in app.number_input}
-    assert "risk_0_summary" in {select.key for select in app.selectbox}
-    app.selectbox(key="risk_0_statistic").select("Integral (AUC, value-days)").run()
-    app.number_input(key="risk_0_months").set_value(2).run()
-    app.selectbox(key="risk_0_summary").select("Maximum across windows").run()
-    app.button(key="risk_build").click().run()
-    assert not app.exception, [e.value for e in app.exception]
-    code = "\n".join(block.value for block in app.get("code"))
-    assert "AUC(NDVI; rolling 2 months) -> max" in code
-
-
-def test_app_risk_map_marks_a_static_variable_as_static(project):
-    app = run_app()
-    app.selectbox(key="risk_0_product").select(Path("data/derived/dem")).run()
-    app.selectbox(key="risk_0_variable").select("elevation").run()
-    assert not app.exception
-    assert "Static raster: no date reduction." in [c.value for c in app.caption]
-
-
-def test_app_risk_map_colours_scatter_by_class(project):
-    landcover = project / "data" / "derived" / "landcover"
-    landcover.mkdir()
-    codes = np.array([[1.0, 2.0, np.nan, 3.0]] * Y.size)
-    xr.DataArray(
-        codes, dims=("y", "x"), coords={"y": Y, "x": X}, name="occsol",
-        attrs={"legend": "1=Savane (savanna);2=Forêt (forest);3=Mangrove (mangrove)"},
-    ).to_dataset().rio.write_crs("EPSG:32628").to_netcdf(landcover / "occsol.nc")
-
-    app = run_app()
-    app.selectbox(key="risk_scatter_class").select("landcover").run()
-    app.button(key="risk_add_layer").click().run()
-    app.button(key="risk_build").click().run()
-    assert not app.exception, [e.value for e in app.exception]
-    assert not any(cb.key == "risk_mask_on" for cb in app.checkbox)
-
-    chart = next(c for c in app.get("plotly_chart") if c.key == "risk_scatter")
-    spec = json.loads(chart.proto.spec)
-    names = {trace.get("name") for trace in spec["data"]}
-    assert {"Savane (savanna)", "Forêt (forest)", "Mangrove (mangrove)"} <= names
-    assert spec["layout"]["legend"]["font"]["size"] == 14
-    assert spec["layout"]["legend"]["itemsizing"] == "constant"
-
-
-def test_app_risk_map_legend_names_classes_in_a_three_layer_scatter(project):
-    landcover = project / "data" / "derived" / "landcover"
-    landcover.mkdir()
-    codes = np.array([[1.0, 2.0, np.nan, 3.0]] * Y.size)
-    xr.DataArray(
-        codes, dims=("y", "x"), coords={"y": Y, "x": X}, name="occsol",
-        attrs={"legend": "1=Savane (savanna);2=Forêt (forest);3=Mangrove (mangrove)"},
-    ).to_dataset().rio.write_crs("EPSG:32628").to_netcdf(landcover / "occsol.nc")
-
-    app = run_app()
-    app.selectbox(key="risk_scatter_class").select("landcover").run()
-    app.button(key="risk_add_layer").click().run()
-    app.button(key="risk_add_layer").click().run()
-    app.selectbox(key="risk_2_product").select(Path("data/derived/s2_l2a_monthly")).run()
-    app.selectbox(key="risk_2_variable").select("n_valid").run()
-    app.button(key="risk_build").click().run()
-    assert not app.exception, [e.value for e in app.exception]
-
-    chart = next(c for c in app.get("plotly_chart") if c.key == "risk_scatter")
-    spec = json.loads(chart.proto.spec)
-    assert spec["data"][0]["type"] == "splom"
-    legend = {
-        trace["name"]: trace
-        for trace in spec["data"]
-        if trace["type"] == "scatter"
-    }
-    assert {"Savane (savanna)", "Forêt (forest)", "Mangrove (mangrove)", "No class"} <= set(
-        legend
-    )
-    assert all(trace["x"] == [None] for trace in legend.values())
-
-
 def test_app_ignores_binary_masks_and_offers_land_cover_classes(project):
     hand = project / "data" / "derived" / "deltadtm"
     hand.mkdir()
@@ -966,16 +694,10 @@ def test_app_ignores_binary_masks_and_offers_land_cover_classes(project):
     assert "deltadtm · channel_mask" not in options
     assert "geosenegal_occsol_2015" in options
 
-    colour = app.selectbox(key="risk_scatter_class")
-    assert colour.value == "None"
-    assert "geosenegal_occsol_2015" in colour.options
-    assert "deltadtm · channel_mask" not in colour.options
     app.checkbox(key="variables_data/derived/geosenegal_occsol_2015_occsol").set_value(
         False
     ).run()
-    assert "geosenegal_occsol_2015" not in app.selectbox(
-        key="risk_scatter_class"
-    ).options
+    assert "geosenegal_occsol_2015" not in app.selectbox(key="classification").options
 
 
 def test_app_panel_warns_when_variable_has_no_values_on_date(project):

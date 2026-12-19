@@ -82,5 +82,5 @@ Conventions:
   [`geosenegal.md`](docs/geosenegal.md), [`classification.md`](docs/classification.md),
   [`pricos.md`](docs/pricos.md), [`wetness.md`](docs/wetness.md),
   [`phenology.md`](docs/phenology.md), [`browser-analysis.md`](docs/browser-analysis.md),
-  [`clustering.md`](docs/clustering.md), and [`risk-map.md`](docs/risk-map.md).
+  and [`clustering.md`](docs/clustering.md).
 - [`examples/`](examples/): a minimal consuming project, kept working by tests.
