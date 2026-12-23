@@ -245,15 +245,21 @@ def snap_extent(bbox: tuple[float, float, float, float], grid: Grid) -> dict:
     }
 
 
-def snap_to_lattice(ds, resolution: float, extent: dict | None = None):
+def snap_to_lattice(ds, resolution: float, extent: dict | tuple[float, float, float, float] | None = None):
     """Reindex a projected dataset onto the lattice of multiples of ``resolution``.
 
     Pixel centres land on (k + 1/2) * resolution. Backend outputs are anchored to their own
     footprint, so products can sit a fraction of a pixel apart. Nearest matching moves each
     centre by at most half a pixel and makes the lattice identical across products.
+
+    ``extent`` may be the dict form (west, south, east, north keys, as returned by
+    :func:`snap_extent`) or the tuple form stored on :class:`Grid`.
     """
     r = resolution
     if extent is not None:
+        if not isinstance(extent, dict):
+            west, south, east, north = extent
+            extent = {"west": west, "south": south, "east": east, "north": north}
         width = round((extent["east"] - extent["west"]) / r)
         height = round((extent["north"] - extent["south"]) / r)
         x = extent["west"] + (np.arange(width) + 0.5) * r
