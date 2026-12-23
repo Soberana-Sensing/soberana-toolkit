@@ -323,13 +323,25 @@ def test_discover_products_on_missing_directory(tmp_path):
     assert discover_datasets(tmp_path / "absent") == []
 
 
-def test_discover_dataset_variables_rejects_duplicates(tmp_path):
+def test_discover_dataset_variables_prefers_dedicated_file_over_container(tmp_path):
+    # a raw multi-band container next to the per-band products (openEO.nc case)
+    xr.Dataset(
+        {"NDVI": (("y", "x"), np.ones((2, 2))), "BSI": (("y", "x"), np.ones((2, 2)))},
+        coords={"y": [2, 1], "x": [1, 2]},
+    ).to_netcdf(tmp_path / "openEO.nc")
+    xr.Dataset(
+        {"NDVI": (("y", "x"), np.ones((2, 2)))}, coords={"y": [2, 1], "x": [1, 2]}
+    ).to_netcdf(tmp_path / "NDVI.nc")
+    assert discover_dataset_variables(tmp_path) == {"NDVI": tmp_path / "NDVI.nc", "BSI": tmp_path / "openEO.nc"}
+
+
+def test_discover_dataset_variables_duplicates_are_deterministic(tmp_path):
     for filename in ("a.nc", "b.nc"):
         xr.Dataset(
             {"NDVI": (("y", "x"), np.ones((2, 2)))}, coords={"y": [2, 1], "x": [1, 2]}
         ).to_netcdf(tmp_path / filename)
-    with pytest.raises(ValueError, match="'NDVI' appears in multiple files"):
-        discover_dataset_variables(tmp_path)
+    # neither file is named after the variable and both hold one variable -> lexicographic
+    assert discover_dataset_variables(tmp_path) == {"NDVI": tmp_path / "a.nc"}
 
 
 def test_discover_dataset_variables_skips_non_spatial_variables(tmp_path):
