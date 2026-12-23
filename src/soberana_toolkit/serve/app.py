@@ -1045,7 +1045,15 @@ if not datasets:
     st.stop()
 
 anchor = _find(datasets, S2_NAME) or datasets[0]
+# The Date slider follows the first plot's product (its value from the previous run), so a
+# weekly product offers its weeks instead of the monthly timeline. Monthly Sentinel-2 is the start.
+_saved_product = st.session_state.get("product_0")
+if isinstance(_saved_product, (str, Path)) and Path(_saved_product).is_dir():
+    anchor = Path(_saved_product)
 date_list = date_options(anchor)
+if not date_list:  # static product selected: fall back to the Sentinel-2 time axis
+    anchor = _find(datasets, S2_NAME) or datasets[0]
+    date_list = date_options(anchor)
 if not date_list:
     st.error(f"No dates found for {anchor.name}.")
     st.stop()

@@ -113,7 +113,9 @@ def test_app_shows_single_slice_product(project):
     app.selectbox(key="variable_0").select("snapshot_value").run()
 
     assert not app.exception, [e.value for e in app.exception]
-    assert not any("no slice" in warning.value for warning in app.warning)
+    # the snapshot is outside the 2024 SCL product's window, so only the class-comparison
+    # panel is expected to warn; the map itself must show the 2026 slice
+    assert [w.value for w in app.warning] == ["no slice for 2026-01-01"]
     chart = next(c for c in app.get("plotly_chart") if c.key == "plot_0")
     assert "2026-01-01" in chart.proto.spec
 
@@ -973,3 +975,15 @@ def test_sidebar_hovers_describe_products_and_variables(project):
     assert product.help == "Source: Sentinel-2 L2A; grid utm28n_10m."
     assert app.checkbox(key=f"{S2_SELECTION}_NDVI").help == "From indices."
     assert app.checkbox(key="variables_all").help in (None, "")
+
+
+def test_app_time_slider_follows_selected_product(project):
+    # a weekly product next to the monthly one: the Date slider must offer the weeks
+    weekly = project / "data" / "derived" / "s2_l2a_weekly"
+    weekly.mkdir()
+    weekly_times = pd.date_range("2024-01-01", periods=6, freq="7D").values
+    write_monthly(weekly / "NDVI.nc", "NDVI", np.ones((6, Y.size, X.size)), times=weekly_times)
+    app = run_app()
+    app.selectbox(key="product_0").select(weekly).run()
+    app.run()  # the slider reads product_0 from the previous run
+    assert [str(option) for option in app.select_slider[0].options][:2] == ["2024-01-01", "2024-01-08"]
