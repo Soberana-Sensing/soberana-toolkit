@@ -39,17 +39,23 @@ def discover_datasets(root: Path) -> list[Path]:
 
 
 def discover_dataset_variables(dataset_dir: Path) -> dict[str, Path]:
-    """Map spatial variable names in one dataset directory to their NetCDF files."""
-    variables: dict[str, Path] = {}
+    """Map spatial variable names in one dataset directory to their NetCDF files.
+
+    A variable may appear in more than one file (e.g. a per-band ``SI1.nc`` next to a raw
+    multi-band ``openEO.nc`` container, or monthly and weekly products sharing a folder).
+    The choice is deterministic instead of an error: a file named after the variable wins,
+    then the file holding fewer spatial variables (a dedicated product over a container),
+    then the lexicographically first path.
+    """
+    candidates: dict[str, tuple[tuple[int, int, str], Path]] = {}
     for path in sorted(dataset_dir.glob("*.nc")):
         with open_netcdf(path) as dataset:
-            for name in spatial_variables(dataset):
-                if name in variables and variables[name] != path:
-                    raise ValueError(
-                        f"{dataset_dir}: spatial variable {name!r} appears in multiple files"
-                    )
-                variables[name] = path
-    return variables
+            names = spatial_variables(dataset)
+        for name in names:
+            rank = (0 if path.stem == name else 1, len(names), str(path))
+            if name not in candidates or rank < candidates[name][0]:
+                candidates[name] = (rank, path)
+    return {name: path for name, (_, path) in candidates.items()}
 
 
 def load_variable_formula(
