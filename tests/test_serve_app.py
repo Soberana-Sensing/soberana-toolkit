@@ -453,21 +453,22 @@ def write_timeline_config(root, start="2024-01-01", end="2024-12-31"):
     )
 
 
-def test_app_time_slider_follows_timeline(project):
+def test_app_time_slider_follows_product_dates(project):
+    # the timeline is a plan (12 months); the product's own time axis (3 months) wins
     write_timeline_config(project)
     app = run_app()
     slider = app.select_slider[0]
-    assert len(slider.options) == 12
+    assert [str(option) for option in slider.options] == ["2024-01-01", "2024-02-01", "2024-03-01"]
     assert str(slider.value) == "2024-01-01"
 
 
-def test_app_warns_on_timeline_date_without_product_data(project):
+def test_app_slider_on_product_date_has_no_warning(project):
     write_timeline_config(project)
     app = run_app()
     app.selectbox[0].select(Path("data/derived/s2_l2a_monthly")).run()
-    app.select_slider[0].set_value(date(2024, 4, 1)).run()
+    app.select_slider[0].set_value(date(2024, 3, 1)).run()
     assert not app.exception
-    assert app.warning[0].value == "no slice for 2024-04-01"
+    assert not app.warning
 
 
 def test_app_finds_s1_orbit_valid_counts_and_flags_empty_orbit(project):

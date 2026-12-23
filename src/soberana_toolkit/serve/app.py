@@ -1045,18 +1045,18 @@ if not datasets:
     st.stop()
 
 anchor = _find(datasets, S2_NAME) or datasets[0]
-date_options = date_options(anchor)
-if not date_options:
+date_list = date_options(anchor)
+if not date_list:
     st.error(f"No dates found for {anchor.name}.")
     st.stop()
 
 with st.sidebar:
     n_plots = st.radio("Plots", PLOT_COUNTS, horizontal=True, key="n_plots")
-    if len(date_options) == 1:
-        chosen = date_options[0]
+    if len(date_list) == 1:
+        chosen = date_list[0]
         st.caption(f"Date: {chosen}")
     else:
-        chosen = st.select_slider("Date", options=date_options, format_func=str)
+        chosen = st.select_slider("Date", options=date_list, format_func=str)
 
     st.divider()
     st.subheader("Variables")
@@ -1357,7 +1357,7 @@ else:
             "Statistics variable", scl_options, key="scl_variable", help=variable_help
         )
         variable_path = scl_files[scl_variable]
-        time_index = None
+        time_idx = None
         units = None
         try:
             with open_netcdf(variable_path) as dataset:
@@ -1365,7 +1365,7 @@ else:
                 units = scl_data.attrs.get("units")
                 time_dim = _time_dim(scl_data)
                 if time_dim is not None:
-                    time_index = time_index(scl_data[time_dim].values, chosen)
+                    time_idx = time_index(scl_data[time_dim].values, chosen)
         except ValueError as error:
             st.warning(str(error))
             time_dim = None
@@ -1373,7 +1373,7 @@ else:
             st.info(
                 f"{scl_variable} has no time axis; class comparisons need a temporal variable."
             )
-        elif time_index is not None:
+        elif time_idx is not None:
             st.subheader(
                 f"{scl_variable} by {classification.label} class · {scl_product.name}"
             )
@@ -1415,7 +1415,7 @@ else:
                         *statistics_args, time_index=None, include_histograms=False
                     )
                     class_histograms = _cached_class_statistics(
-                        *statistics_args, time_index=time_index, include_histograms=True
+                        *statistics_args, time_index=time_idx, include_histograms=True
                     )
                 except ValueError as error:
                     st.warning(str(error))
