@@ -259,9 +259,19 @@ def date_options(anchor: Path) -> list:
         with open_netcdf(path) as dataset:
             for name in ("t", "time"):
                 if name in dataset.coords:
-                    dates = np.unique(dataset[name].values.astype("datetime64[D]")).tolist()
-                    if dates:
-                        return dates
+                    dates = np.unique(dataset[name].values.astype("datetime64[D]"))
+                    if not dates.size:
+                        continue
+                    variable = path.stem if path.stem in dataset.data_vars else next(
+                        (v for v in dataset.data_vars if name in dataset[v].dims), None)
+                    if variable is not None:
+                        data = dataset[variable]
+                        axes = tuple(data.get_axis_num(dim) for dim in data.dims if dim != name)
+                        has_data = np.isfinite(data.values).any(axis=axes) if axes else np.isfinite(data.values)
+                        with_data = dates[has_data]
+                        if with_data.size:
+                            return with_data.tolist()
+                    return dates.tolist()
     timeline = load_dataset_timeline(anchor.name)
     return list(expected_period_starts(timeline)) if timeline is not None else []
 

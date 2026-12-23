@@ -734,17 +734,18 @@ def test_app_ignores_binary_masks_and_offers_land_cover_classes(project):
     assert "geosenegal_occsol_2015" not in app.selectbox(key="classification").options
 
 
-def test_app_panel_warns_when_variable_has_no_values_on_date(project):
+def test_app_slider_skips_dates_without_values(project):
     s1 = project / "data" / "derived" / "s1_grd_monthly"
     s1.mkdir()
     values = np.ones((TIMES.size, Y.size, X.size))
-    values[1] = np.nan
+    values[1] = np.nan  # 2024-02-01 has no observation
     write_monthly(s1 / "sigma0_vv_db_asc.nc", "sigma0_vv_db_asc", values)
     app = run_app()
     app.selectbox[0].select(Path("data/derived/s1_grd_monthly")).run()
-    app.select_slider[0].set_value(date(2024, 2, 1)).run()
-    assert not app.exception
-    assert "No sigma0_vv_db_asc values for 2024-02-01." in [w.value for w in app.warning]
+    app.run()
+    options = [str(option) for option in app.select_slider[0].options]
+    assert "2024-02-01" not in options
+    assert "2024-01-01" in options and "2024-03-01" in options
 
 
 def test_app_pixel_pair_uses_shared_pixels_when_extents_differ(project):

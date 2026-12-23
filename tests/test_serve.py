@@ -589,3 +589,14 @@ def test_date_options_prefer_the_products_own_time_axis(tmp_path):
         coords={"t": t, "y": [2, 1], "x": [1, 2]},
     ).to_netcdf(dataset_dir / "NDVI.nc")
     assert date_options(dataset_dir) == [np.datetime64("2015-12-27"), np.datetime64("2016-01-03")]
+
+
+def test_date_options_skip_empty_time_steps(tmp_path):
+    dataset_dir = tmp_path / "s2_l2a_weekly"
+    dataset_dir.mkdir()
+    t = np.array(["2024-01-01", "2024-01-08", "2024-01-15"], dtype="datetime64[ns]")
+    values = np.ones((3, 2, 2)); values[1] = np.nan  # the middle week has no observation
+    xr.Dataset(
+        {"NDVI": (("t", "y", "x"), values)}, coords={"t": t, "y": [2, 1], "x": [1, 2]}
+    ).to_netcdf(dataset_dir / "NDVI.nc")
+    assert [str(d) for d in date_options(dataset_dir)] == ["2024-01-01", "2024-01-15"]
