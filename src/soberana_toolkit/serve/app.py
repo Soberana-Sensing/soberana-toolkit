@@ -16,6 +16,7 @@ import xarray as xr
 from soberana_toolkit.serve.catalog import (
     NETCDF_LOCK,
     categorical_variables,
+    date_options,
     discover_dataset_variables,
     discover_datasets,
     load_dataset_timeline,
@@ -26,6 +27,7 @@ from soberana_toolkit.serve.catalog import (
     parse_legend,
     spatial_coordinates,
     spatial_variables,
+    time_index,
 )
 from soberana_toolkit.serve.statistics import (
     ALL_PIXELS,
@@ -258,23 +260,6 @@ def _time_dim(data: xr.DataArray) -> str | None:
     return next((name for name in ("t", "time") if name in data.dims), None)
 
 
-def _time_index(values: np.ndarray, chosen: object) -> int:
-    days = np.asarray(values).astype("datetime64[D]")
-    if days.size == 1:
-        # A lone slice (e.g. a one-month snapshot) has no date choice to make.
-        return 0
-    matches = np.flatnonzero(days == np.datetime64(chosen, "D"))
-    if matches.size == 1:
-        return int(matches[0])
-    # Annual products (PRICOS, its season counts) sit on 1 January steps that no weekly or
-    # monthly timeline contains; resolve the chosen date to its season year instead.
-    if days.size and np.all(days == days.astype("datetime64[Y]")):
-        season = np.flatnonzero(days.astype("datetime64[Y]") == np.datetime64(chosen, "Y"))
-        if season.size == 1:
-            return int(season[0])
-    raise ValueError(f"no slice for {chosen}")
-
-
 def _select_slice(path: Path, variable: str, chosen: object) -> xr.DataArray:
     with open_netcdf(path) as dataset:
         if variable not in spatial_variables(dataset):
@@ -292,7 +277,7 @@ def _select_slice(path: Path, variable: str, chosen: object) -> xr.DataArray:
                     np.asarray(data[time_dim].values).astype("datetime64[D]")[0]
                 )
             data = data.isel(
-                {time_dim: _time_index(data[time_dim].values, chosen)}, drop=True
+                {time_dim: time_index(data[time_dim].values, chosen)}, drop=True
             )
         for dim in [dim for dim in data.dims if dim not in (x_name, y_name)]:
             if data.sizes[dim] != 1:
@@ -549,7 +534,7 @@ def _clipped_pixel_count(path: Path, variable: str, chosen: object) -> int | Non
         if counts is None:
             return None
         time_dim = _time_dim(dataset[variable])
-        index = _time_index(dataset[time_dim].values, chosen) if time_dim else 0
+        index = time_index(dataset[time_dim].values, chosen) if time_dim else 0
     return int(np.atleast_1d(np.asarray(counts, dtype=int))[index])
 
 
@@ -560,21 +545,8 @@ def _season_count(path: Path, variable: str, chosen: object) -> int | None:
             return None
         data = dataset[variable]
         time_dim = _time_dim(data)
-        index = _time_index(data[time_dim].values, chosen) if time_dim else 0
+        index = time_index(data[time_dim].values, chosen) if time_dim else 0
         return int(data.values[index])
-
-
-def _date_options(anchor: Path) -> list:
-    timeline = load_dataset_timeline(anchor.name)
-    periods = expected_period_starts(timeline) if timeline is not None else None
-    if periods:
-        return list(periods)
-    for path in discover_dataset_variables(anchor).values():
-        with open_netcdf(path) as dataset:
-            for name in ("t", "time"):
-                if name in dataset.coords:
-                    return np.unique(dataset[name].values.astype("datetime64[D]")).tolist()
-    return []
 
 
 def _unit_range(values: np.ndarray) -> np.ndarray:
@@ -1073,7 +1045,7 @@ if not datasets:
     st.stop()
 
 anchor = _find(datasets, S2_NAME) or datasets[0]
-date_options = _date_options(anchor)
+date_options = date_options(anchor)
 if not date_options:
     st.error(f"No dates found for {anchor.name}.")
     st.stop()
@@ -1393,7 +1365,7 @@ else:
                 units = scl_data.attrs.get("units")
                 time_dim = _time_dim(scl_data)
                 if time_dim is not None:
-                    time_index = _time_index(scl_data[time_dim].values, chosen)
+                    time_index = time_index(scl_data[time_dim].values, chosen)
         except ValueError as error:
             st.warning(str(error))
             time_dim = None

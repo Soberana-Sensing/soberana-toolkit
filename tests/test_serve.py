@@ -3,6 +3,8 @@ import pytest
 import xarray as xr
 
 from soberana_toolkit.serve.catalog import (
+    date_options,
+    time_index,
     categorical_variables,
     count_range,
     discover_dataset_variables,
@@ -554,3 +556,24 @@ def test_load_variable_description_precedence(tmp_path):
     assert load_variable_description("dem", "slope", tmp_path) == "Output description."
     assert load_variable_description("dem", "missing", tmp_path) is None
     assert load_variable_description("absent", "slope", tmp_path) is None
+
+
+def test_time_index_matches_period_start_labels():
+    weekly = np.array(["2015-12-27", "2016-01-03", "2016-01-10"], dtype="datetime64[D]")
+    # 2016-01-01 belongs to the week starting 2015-12-27 even though it is closer to 2016-01-03
+    assert time_index(weekly, "2016-01-01") == 0
+    monthly = np.array(["2016-01-01", "2016-02-01", "2016-03-01"], dtype="datetime64[D]")
+    assert time_index(monthly, "2016-02-15") == 1
+    with pytest.raises(ValueError, match="no slice"):
+        time_index(monthly, "2020-01-01")
+
+
+def test_date_options_prefer_the_products_own_time_axis(tmp_path):
+    dataset_dir = tmp_path / "s2_l2a_weekly"
+    dataset_dir.mkdir()
+    t = np.array(["2015-12-27", "2016-01-03"], dtype="datetime64[ns]")
+    xr.Dataset(
+        {"NDVI": (("t", "y", "x"), np.ones((2, 2, 2)))},
+        coords={"t": t, "y": [2, 1], "x": [1, 2]},
+    ).to_netcdf(dataset_dir / "NDVI.nc")
+    assert date_options(dataset_dir) == [np.datetime64("2015-12-27"), np.datetime64("2016-01-03")]

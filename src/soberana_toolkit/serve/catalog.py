@@ -10,7 +10,7 @@ import numpy as np
 import xarray as xr
 import yaml
 
-from soberana_toolkit.timeline import Timeline, load_timeline
+from soberana_toolkit.timeline import Timeline, expected_period_starts, load_timeline
 
 # HDF5 is not thread-safe: concurrent opens from Streamlit's rerun threads segfault.
 NETCDF_LOCK = threading.RLock()
@@ -209,6 +209,55 @@ def categorical_variables(dataset_dir: Path) -> dict[str, tuple[Path, dict[int, 
                 if legend:
                     result[name] = (path, legend)
     return result
+
+
+def time_index(values: np.ndarray, chosen: object) -> int:
+    days = np.asarray(values).astype("datetime64[D]")
+    if days.size == 1:
+        # A lone slice (e.g. a one-month snapshot) has no date choice to make.
+        return 0
+    matches = np.flatnonzero(days == np.datetime64(chosen, "D"))
+    if matches.size == 1:
+        return int(matches[0])
+    # Annual products (PRICOS, its season counts) sit on 1 January steps that no weekly or
+    # monthly timeline contains; resolve the chosen date to its season year instead.
+    if days.size and np.all(days == days.astype("datetime64[Y]")):
+        season = np.flatnonzero(days.astype("datetime64[Y]") == np.datetime64(chosen, "Y"))
+        if season.size == 1:
+            return int(season[0])
+    # Near match: backend period labels can sit a few days off the timeline's period start
+    # (e.g. openEO labels the first 2016 week 2015-12-27 while the timeline starts 2016-01-01).
+    # Labels are period starts, so the containing period is the last label at or before the date.
+    unique_days = np.unique(days)
+    step = np.median(np.diff(unique_days).astype("timedelta64[D]").astype(float)) if unique_days.size > 1 else 1.0
+    target = np.datetime64(chosen, "D")
+    past = np.flatnonzero(days <= target)
+    if past.size:
+        candidate = int(past[np.argmax(days[past])])
+        if float((target - days[candidate]).astype("timedelta64[D]").astype(float)) <= step:
+            return candidate
+    distance = np.abs((days - target).astype("timedelta64[D]").astype(float))
+    nearest = int(np.argmin(distance))
+    if distance[nearest] <= max(step / 2, 1.0):
+        return nearest
+    raise ValueError(f"no slice for {chosen}")
+
+
+def date_options(anchor: Path) -> list:
+    """Dates offered by the picker: the product's own time axis first, the timeline as a fallback.
+
+    The timeline is a plan; the backend may label periods slightly differently (a weekly
+    product starting on 2015-12-27 while the timeline starts 2016-01-01), so the files win.
+    """
+    for path in discover_dataset_variables(anchor).values():
+        with open_netcdf(path) as dataset:
+            for name in ("t", "time"):
+                if name in dataset.coords:
+                    dates = np.unique(dataset[name].values.astype("datetime64[D]")).tolist()
+                    if dates:
+                        return dates
+    timeline = load_dataset_timeline(anchor.name)
+    return list(expected_period_starts(timeline)) if timeline is not None else []
 
 
 def spatial_coordinates(data: xr.DataArray) -> tuple[str, str] | None:
