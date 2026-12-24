@@ -113,7 +113,9 @@ def test_app_shows_single_slice_product(project):
     app.selectbox(key="variable_0").select("snapshot_value").run()
 
     assert not app.exception, [e.value for e in app.exception]
-    assert not any("no slice" in warning.value for warning in app.warning)
+    # the snapshot is outside the 2024 SCL product's window, so only the class-comparison
+    # panel is expected to warn; the map itself must show the 2026 slice
+    assert [w.value for w in app.warning] == ["no slice for 2026-01-01"]
     chart = next(c for c in app.get("plotly_chart") if c.key == "plot_0")
     assert "2026-01-01" in chart.proto.spec
 
@@ -453,21 +455,22 @@ def write_timeline_config(root, start="2024-01-01", end="2024-12-31"):
     )
 
 
-def test_app_time_slider_follows_timeline(project):
+def test_app_time_slider_follows_product_dates(project):
+    # the timeline is a plan (12 months); the product's own time axis (3 months) wins
     write_timeline_config(project)
     app = run_app()
     slider = app.select_slider[0]
-    assert len(slider.options) == 12
+    assert [str(option) for option in slider.options] == ["2024-01-01", "2024-02-01", "2024-03-01"]
     assert str(slider.value) == "2024-01-01"
 
 
-def test_app_warns_on_timeline_date_without_product_data(project):
+def test_app_slider_on_product_date_has_no_warning(project):
     write_timeline_config(project)
     app = run_app()
     app.selectbox[0].select(Path("data/derived/s2_l2a_monthly")).run()
-    app.select_slider[0].set_value(date(2024, 4, 1)).run()
+    app.select_slider[0].set_value(date(2024, 3, 1)).run()
     assert not app.exception
-    assert app.warning[0].value == "no slice for 2024-04-01"
+    assert not app.warning
 
 
 def test_app_finds_s1_orbit_valid_counts_and_flags_empty_orbit(project):
@@ -731,17 +734,18 @@ def test_app_ignores_binary_masks_and_offers_land_cover_classes(project):
     assert "geosenegal_occsol_2015" not in app.selectbox(key="classification").options
 
 
-def test_app_panel_warns_when_variable_has_no_values_on_date(project):
+def test_app_slider_skips_dates_without_values(project):
     s1 = project / "data" / "derived" / "s1_grd_monthly"
     s1.mkdir()
     values = np.ones((TIMES.size, Y.size, X.size))
-    values[1] = np.nan
+    values[1] = np.nan  # 2024-02-01 has no observation
     write_monthly(s1 / "sigma0_vv_db_asc.nc", "sigma0_vv_db_asc", values)
     app = run_app()
     app.selectbox[0].select(Path("data/derived/s1_grd_monthly")).run()
-    app.select_slider[0].set_value(date(2024, 2, 1)).run()
-    assert not app.exception
-    assert "No sigma0_vv_db_asc values for 2024-02-01." in [w.value for w in app.warning]
+    app.run()
+    options = [str(option) for option in app.select_slider[0].options]
+    assert "2024-02-01" not in options
+    assert "2024-01-01" in options and "2024-03-01" in options
 
 
 def test_app_pixel_pair_uses_shared_pixels_when_extents_differ(project):
@@ -972,3 +976,15 @@ def test_sidebar_hovers_describe_products_and_variables(project):
     assert product.help == "Source: Sentinel-2 L2A; grid utm28n_10m."
     assert app.checkbox(key=f"{S2_SELECTION}_NDVI").help == "From indices."
     assert app.checkbox(key="variables_all").help in (None, "")
+
+
+def test_app_time_slider_follows_selected_product(project):
+    # a weekly product next to the monthly one: the Date slider must offer the weeks
+    weekly = project / "data" / "derived" / "s2_l2a_weekly"
+    weekly.mkdir()
+    weekly_times = pd.date_range("2024-01-01", periods=6, freq="7D").values
+    write_monthly(weekly / "NDVI.nc", "NDVI", np.ones((6, Y.size, X.size)), times=weekly_times)
+    app = run_app()
+    app.selectbox(key="product_0").select(weekly).run()
+    app.run()  # the slider reads product_0 from the previous run
+    assert [str(option) for option in app.select_slider[0].options][:2] == ["2024-01-01", "2024-01-08"]
